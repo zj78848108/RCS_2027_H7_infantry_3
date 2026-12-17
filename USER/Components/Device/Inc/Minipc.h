@@ -28,11 +28,11 @@ typedef struct {
   uint8_t  head[2];       // 固定为 'S', 'P'
   uint8_t  mode;          // 0: 空闲, 1: 自瞄, 2: 小符, 3: 大符
   float    q[4];          // wxyz顺序四元数
-  float    yaw;           // 云台当前yaw
-  float    yaw_vel;       // 云台当前yaw速度
-  float    pitch;         // 云台当前pitch
-  float    pitch_vel;     // 云台当前pitch速度
-  float    bullet_speed;  // 当前弹速
+  float    yaw;           // 云台当前yaw (rad)
+  float    yaw_vel;       // 云台当前yaw速度 (rad/s)
+  float    pitch;         // 云台当前pitch (rad)
+  float    pitch_vel;     // 云台当前pitch速度 (rad/s)
+  float    bullet_speed;  // 当前弹速 (m/s)
   uint16_t bullet_count;  // 子弹累计发射数量
   uint16_t crc16;         // CRC16校验位
 } GimbalToVision_t;
@@ -41,12 +41,12 @@ typedef struct {
 typedef struct {
   uint8_t  head[2];       // 固定为 'S', 'P'
   uint8_t  mode;          // 0: 不控制, 1: 控制云台不开火，2: 控制云台且开火
-  float    yaw;           // 目标yaw
-  float    yaw_vel;       // 目标yaw前馈速度
-  float    yaw_acc;       // 目标yaw前馈加速度
-  float    pitch;         // 目标pitch
-  float    pitch_vel;     // 目标pitch前馈速度
-  float    pitch_acc;     // 目标pitch前馈加速度
+  float    yaw;           // 目标yaw (rad)
+  float    yaw_vel;       // 目标yaw前馈速度 (rad/s)
+  float    yaw_acc;       // 目标yaw前馈加速度 (rad/s^2)
+  float    pitch;         // 目标pitch (rad)
+  float    pitch_vel;     // 目标pitch前馈速度 (rad/s)
+  float    pitch_acc;     // 目标pitch前馈加速度 (rad/s^2)
   uint16_t crc16;         // CRC16校验位
 } VisionToGimbal_t;
 

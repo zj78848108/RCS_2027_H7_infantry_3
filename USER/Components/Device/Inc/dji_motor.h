@@ -63,6 +63,8 @@ typedef struct
 //    DaemonInstance* daemon;
     uint32_t feed_cnt;
     float dt;
+    volatile uint32_t last_feedback_ms;
+    volatile uint8_t feedback_received;
 } DJIMotorInstance;
 
 /**

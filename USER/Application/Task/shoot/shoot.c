@@ -2,28 +2,368 @@
 #include "robot_def.h"
 
 #include "dji_motor.h"
+#include "dm_motor.h"
+#include "gimbal.h"
 #include "message_center.h"
 #include "bsp_dwt.h"
 #include "math_utils.h"
 #include "bsp_uart.h"
 
 #include "ramp.h"
+#include <math.h>
 #include <stdlib.h>
 
-#define LOADER_AUTOSTEP_TEST_ENABLE 0
-#define LOADER_AUTOSTEP_PERIOD_MS 1500U
-#define LOADER_AUTOSTEP_BULLET_COUNT 1.0f
 #define FRICTION_FIXED_TARGET_SPEED 37000.0f
 #define FRICTION_RAMP_STEP 4.0f
+#define FRICTION_TEST_ACCEL_DEG_S_PER_MS 8.0f
+#define FRICTION_TEST_DECEL_DEG_S_PER_MS 25.0f /* 快速斜坡反拖刹停：37000 -> 0 约 1.48s */
+#define FRICTION_FEEDBACK_TIMEOUT_MS 30U
+#define FRICTION_STOP_SPEED_DEG_S 180.0f /* 停稳判定阈值：180 deg/s = 30 RPM */
+#define FRICTION_STOP_SETTLE_MS 50U
+#define FRICTION_READY_ENTER_SPEED_DEG_S (FRICTION_FIXED_TARGET_SPEED * 0.90f) /* 33300 deg/s 进入就绪 */
+#define FRICTION_READY_EXIT_SPEED_DEG_S  (FRICTION_FIXED_TARGET_SPEED * 0.75f) /* 27750 deg/s 迟滞退出就绪 */
+#define LOADER_JOG_TIMEOUT_MS 30U
+#define LOADER_JOG_STALL_SPEED_RAD_S 2.0f
+#define LOADER_JOG_STALL_TORQUE_NM 1.5f
+#define LOADER_JOG_STALL_TIME_MS 500U
+
+/* 当前实物为与 Yaw 共用 FDCAN1 的 DM4310，旧 DJI 拨盘路径禁用。 */
+#define LOADER_LEGACY_M2006_ENABLE 0
 
 /* 对于双发射机构的机器人,将下面的数据封装成结构体即可,生成两份shoot应用实例 */
-DJIMotorInstance *friction_l, *friction_r, *loader; // 拨盘电机
+DJIMotorInstance *friction_l, *friction_r;
+#if !LOADER_LEGACY_M2006_ENABLE
+static DM_Motor_Info_Typedef *loader_dm_motor;
+static volatile uint8_t loader_jog_stall_latched;
+static uint8_t loader_jog_stall_mask; /* bit0: 正转拨弹(-vel)堵转锁存; bit1: 反转退弹(+vel)堵转锁存 */
+static uint8_t loader_jog_ready;
+static uint8_t loader_jog_stall_timing;
+static int8_t loader_jog_stall_dir;
+static uint32_t loader_jog_stall_since_ms;
+#endif
 // static servo_instance *lid; 需要增加弹舱盖
 
 Publisher_t *shoot_pub;
 Shoot_Ctrl_Cmd_s shoot_cmd_recv; // 来自cmd的发射控制信息
 Subscriber_t *shoot_sub;
 Shoot_Upload_Data_s shoot_feedback_data; // 来自cmd的发射控制信息
+
+static void Shoot_ResetPIDInstance(PIDInstance *pid, float cur_measure)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    pid->Measure = cur_measure;
+    pid->Last_Measure = cur_measure;
+    pid->Err = 0.0f;
+    pid->Last_Err = 0.0f;
+    pid->Last_ITerm = 0.0f;
+    pid->Pout = 0.0f;
+    pid->Iout = 0.0f;
+    pid->Dout = 0.0f;
+    pid->ITerm = 0.0f;
+    pid->Output = 0.0f;
+    pid->Last_Output = 0.0f;
+    pid->Last_Dout = 0.0f;
+    (void)DWT_GetDeltaT(&pid->DWT_CNT);
+    __set_PRIMASK(primask);
+}
+
+static void Shoot_ResetFrictionPID(DJIMotorInstance *motor)
+{
+    if (motor == NULL)
+    {
+        return;
+    }
+    Shoot_ResetPIDInstance(&motor->motor_controller.speed_PID, motor->measure.speed_aps);
+    Shoot_ResetPIDInstance(&motor->motor_controller.current_PID, (float)motor->measure.real_current);
+}
+
+void Shoot_RequestLoaderClearError(void)
+{
+#if !LOADER_LEGACY_M2006_ENABLE
+    if (loader_dm_motor != NULL)
+    {
+        DM_Motor_Request_Clear_Error(loader_dm_motor);
+    }
+    loader_jog_stall_mask = 0U;
+    loader_jog_stall_latched = 0U;
+    loader_jog_stall_timing = 0U;
+    loader_jog_stall_dir = 0;
+#endif
+}
+
+#if !LOADER_LEGACY_M2006_ENABLE
+static void LoaderStopVelocityOnly(void)
+{
+    DM_Motor_Set_Velocity_Target(loader_dm_motor, 0.0f);
+    loader_jog_stall_timing = 0U;
+    loader_jog_stall_dir = 0;
+}
+
+static void LoaderUpdateManualJog(void)
+{
+    if (loader_dm_motor == NULL)
+    {
+        return;
+    }
+
+    /* 硬件使能/失能严格与三颗云台 DM4310 同源：
+     * rc_estop == 1 (左 DOWN / 互锁 / IMU 异常) 一票否决强制 0xFD 脱力；
+     * 遥控器离线时 (rc_estop == 0) 保留 g_gimbal_dm_bench_enable 供台架调试。 */
+    const uint8_t enable_requested = ((shoot_cmd_recv.loader_rc_estop == 0U) &&
+                                      ((g_gimbal_dm_bench_enable != 0U) ||
+                                       (shoot_cmd_recv.loader_dm_active != 0U)))
+                                         ? 1U
+                                         : 0U;
+    DM_Motor_Set_Enable(loader_dm_motor, enable_requested);
+
+    const uint32_t last_feedback_ms = loader_dm_motor->Data.last_rx_ms;
+    const uint32_t now_ms = HAL_GetTick();
+    const bool motor_ready = (loader_dm_motor->Data.rx_count > 0U) &&
+                             ((uint32_t)(now_ms - last_feedback_ms) <= LOADER_JOG_TIMEOUT_MS) &&
+                             (loader_dm_motor->Data.State == 1U) &&
+                             isfinite(loader_dm_motor->Data.Velocity) &&
+                             isfinite(loader_dm_motor->Data.Torque);
+
+    if (enable_requested == 0U)
+    {
+        loader_jog_ready = 0U;
+        loader_jog_stall_mask = 0U;
+        loader_jog_stall_latched = 0U;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    if (!motor_ready)
+    {
+        loader_jog_ready = 0U;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    const float velocity_rad_s = shoot_cmd_recv.loader_jog_velocity_rad_s;
+    if (shoot_cmd_recv.load_mode != LOAD_MANUAL_JOG ||
+        shoot_cmd_recv.shoot_mode != SHOOT_OFF ||
+        (uint32_t)(now_ms - shoot_cmd_recv.loader_jog_tick_ms) > LOADER_JOG_TIMEOUT_MS ||
+        !isfinite(velocity_rad_s))
+    {
+        loader_jog_ready = 0U;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    if (velocity_rad_s == 0.0f)
+    {
+        loader_jog_ready = 1U;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    const bool is_forward_feed = (velocity_rad_s < 0.0f);
+    const uint8_t dir_bit = is_forward_feed ? 1U : 2U;
+    const int8_t req_dir = is_forward_feed ? -1 : 1;
+
+    if (loader_jog_ready == 0U || (loader_jog_stall_mask & dir_bit) != 0U)
+    {
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    const bool friction_cmd_on = (shoot_cmd_recv.friction_mode == FRICTION_DR16_TEST);
+    const bool friction_fb_fresh = ((uint32_t)(now_ms - shoot_feedback_data.friction_feedback_tick_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
+
+    /* 正转拨弹 (ch3>0, vel<0) 必须等双摩擦轮达到转速阈值；
+     * 反推退弹 (ch3<0, vel>0) 在展开且摩擦轮开启指令有效时允许直接退弹脱困。 */
+    if (!friction_cmd_on || !friction_fb_fresh ||
+        (is_forward_feed && shoot_feedback_data.friction_ready == 0U))
+    {
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    if (fabsf(loader_dm_motor->Data.Velocity) < LOADER_JOG_STALL_SPEED_RAD_S &&
+        fabsf(loader_dm_motor->Data.Torque) > LOADER_JOG_STALL_TORQUE_NM)
+    {
+        if (loader_jog_stall_timing == 0U || loader_jog_stall_dir != req_dir)
+        {
+            loader_jog_stall_timing = 1U;
+            loader_jog_stall_dir = req_dir;
+            loader_jog_stall_since_ms = now_ms;
+        }
+        else if ((uint32_t)(now_ms - loader_jog_stall_since_ms) >= LOADER_JOG_STALL_TIME_MS)
+        {
+            loader_jog_stall_mask |= dir_bit;
+            loader_jog_stall_latched = (loader_jog_stall_mask != 0U) ? 1U : 0U;
+            LoaderStopVelocityOnly();
+            return;
+        }
+    }
+    else
+    {
+        loader_jog_stall_timing = 0U;
+        loader_jog_stall_dir = 0;
+    }
+
+    float cmd_vel = velocity_rad_s;
+    if (cmd_vel < LOADER_JOG_MIN_VELOCITY_RAD_S)
+    {
+        cmd_vel = LOADER_JOG_MIN_VELOCITY_RAD_S;
+    }
+    else if (cmd_vel > LOADER_JOG_MAX_VELOCITY_RAD_S)
+    {
+        cmd_vel = LOADER_JOG_MAX_VELOCITY_RAD_S;
+    }
+    DM_Motor_Set_Velocity_Target(loader_dm_motor, cmd_vel);
+}
+#endif
+
+static void FrictionUpdate(void)
+{
+    static float ramp_ref_deg_s;
+    static uint32_t last_update_ms;
+    static uint32_t stopped_since_ms;
+    static uint8_t stopped_timing;
+    static uint8_t dr16_test_active;
+    static uint8_t last_dr16_test_requested;
+    static uint8_t friction_ready_latched;
+
+    const uint8_t left_received = friction_l->feedback_received;
+    const uint8_t right_received = friction_r->feedback_received;
+    const uint32_t left_feedback_ms = friction_l->last_feedback_ms;
+    const uint32_t right_feedback_ms = friction_r->last_feedback_ms;
+    const uint32_t now_ms = HAL_GetTick();
+    const uint32_t elapsed_ms = now_ms - last_update_ms;
+    last_update_ms = now_ms;
+
+    const bool feedback_fresh = (left_received != 0U) && (right_received != 0U) &&
+        ((uint32_t)(now_ms - left_feedback_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS) &&
+        ((uint32_t)(now_ms - right_feedback_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
+    const bool wheels_slow = feedback_fresh &&
+        (fabsf(friction_l->measure.speed_aps) <= FRICTION_STOP_SPEED_DEG_S) &&
+        (fabsf(friction_r->measure.speed_aps) <= FRICTION_STOP_SPEED_DEG_S);
+
+    const bool dr16_test_permitted = (shoot_cmd_recv.shoot_mode == SHOOT_OFF) &&
+        (shoot_cmd_recv.friction_test_ramp_allowed != 0U) && feedback_fresh &&
+        ((uint32_t)(now_ms - shoot_cmd_recv.friction_test_tick_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
+    const bool dr16_test_requested = dr16_test_permitted &&
+        (shoot_cmd_recv.friction_mode == FRICTION_DR16_TEST);
+    const bool legacy_enabled = (shoot_cmd_recv.shoot_mode == SHOOT_ON);
+
+    if (dr16_test_requested)
+    {
+        dr16_test_active = 1U;
+    }
+    else if (!dr16_test_permitted)
+    {
+        dr16_test_active = 0U;
+    }
+
+    /* 从运行切入反拖刹停瞬间清零 PID 残余积分，防止正向 Iout 抵消制动 */
+    const bool entering_dr16_brake = (last_dr16_test_requested != 0U) && !dr16_test_requested;
+    last_dr16_test_requested = dr16_test_requested ? 1U : 0U;
+    if (entering_dr16_brake)
+    {
+        Shoot_ResetFrictionPID(friction_l);
+        Shoot_ResetFrictionPID(friction_r);
+    }
+
+    bool brake_hold_off = false;
+    if (dr16_test_active != 0U)
+    {
+        const float target_deg_s = dr16_test_requested ? FRICTION_FIXED_TARGET_SPEED : 0.0f;
+        if (!dr16_test_requested && wheels_slow)
+        {
+            /* 实测已低于停稳阈值时立即撤掉速度给定并断力等待 settle，防止反拖超调/积分重带转 */
+            ramp_ref_deg_s = 0.0f;
+            brake_hold_off = true;
+        }
+        else
+        {
+            const float rate = (target_deg_s > ramp_ref_deg_s)
+                ? FRICTION_TEST_ACCEL_DEG_S_PER_MS : FRICTION_TEST_DECEL_DEG_S_PER_MS;
+            const float ramp_step = rate * (float)((elapsed_ms <= 20U) ? elapsed_ms : 20U);
+            ramp_ref_deg_s = f_Ramp_Calc(ramp_ref_deg_s, target_deg_s, ramp_step);
+        }
+    }
+    else if (legacy_enabled)
+    {
+        const float target_deg_s = (shoot_cmd_recv.friction_mode == FRICTION_ON) ? FRICTION_FIXED_TARGET_SPEED : 0.0f;
+        ramp_ref_deg_s = f_Ramp_Calc(ramp_ref_deg_s, target_deg_s, FRICTION_RAMP_STEP);
+    }
+    else
+    {
+        ramp_ref_deg_s = 0.0f;
+    }
+
+    /* 双轮就绪判定（带符号方向校验 + 迟滞防抖：左正、右负） */
+    if (dr16_test_requested && feedback_fresh)
+    {
+        const float left_spd = friction_l->measure.speed_aps;
+        const float right_spd = -friction_r->measure.speed_aps;
+        if (friction_ready_latched == 0U)
+        {
+            if (left_spd >= FRICTION_READY_ENTER_SPEED_DEG_S &&
+                right_spd >= FRICTION_READY_ENTER_SPEED_DEG_S)
+            {
+                friction_ready_latched = 1U;
+            }
+        }
+        else if (left_spd < FRICTION_READY_EXIT_SPEED_DEG_S ||
+                 right_spd < FRICTION_READY_EXIT_SPEED_DEG_S)
+        {
+            friction_ready_latched = 0U;
+        }
+    }
+    else
+    {
+        friction_ready_latched = 0U;
+    }
+
+    if (!dr16_test_requested && ramp_ref_deg_s == 0.0f && wheels_slow)
+    {
+        if (stopped_timing == 0U)
+        {
+            stopped_since_ms = now_ms;
+            stopped_timing = 1U;
+        }
+    }
+    else
+    {
+        stopped_timing = 0U;
+    }
+
+    shoot_feedback_data.friction_stopped = (stopped_timing != 0U) &&
+        ((uint32_t)(now_ms - stopped_since_ms) >= FRICTION_STOP_SETTLE_MS);
+    shoot_feedback_data.friction_ready = friction_ready_latched;
+    shoot_feedback_data.friction_feedback_tick_ms = now_ms;
+    if (shoot_feedback_data.friction_stopped != 0U)
+    {
+        dr16_test_active = 0U;
+    }
+
+    /* DJI 驱动在速度环前对右轮取反，有效目标为左正、右负。 */
+    DJIMotorSetRef(friction_l, ramp_ref_deg_s);
+    DJIMotorSetRef(friction_r, ramp_ref_deg_s);
+    if (legacy_enabled || (dr16_test_active != 0U && !brake_hold_off))
+    {
+        DJIMotorEnable(friction_l);
+        DJIMotorEnable(friction_r);
+    }
+    else
+    {
+        DJIMotorStop(friction_l);
+        DJIMotorStop(friction_r);
+        /* DJIMotorControl 在 MOTOR_STOP 时仍会执行 PIDCalculate，这里同步清零避免残留 Iout */
+        Shoot_ResetFrictionPID(friction_l);
+        Shoot_ResetFrictionPID(friction_r);
+    }
+}
+
+#if LOADER_LEGACY_M2006_ENABLE
+#define LOADER_AUTOSTEP_TEST_ENABLE 0
+#define LOADER_AUTOSTEP_PERIOD_MS 1500U
+#define LOADER_AUTOSTEP_BULLET_COUNT 1.0f
+static DJIMotorInstance *loader;
 
 // dwt定时,计算冷却用
 static float hibernate_time = 0, dead_time = 0;
@@ -44,6 +384,7 @@ static float LoaderGetContinuousMotorSpeedDegPerSec(float shoot_rate)
 {
     return shoot_rate * LoaderGetSingleBulletMotorDeltaAngle();
 }
+#endif
 		
 void ShootInit()
 {
@@ -87,7 +428,22 @@ void ShootInit()
     friction_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE;
     friction_r = DJIMotorInit(&friction_config);
 
-    // 拨盘电机
+#if !LOADER_LEGACY_M2006_ENABLE
+    DM_Motor_Init_Config_s loader_config = {
+        .motor_type = DM4310,
+        .control_mode = VELOCITY,
+        .can_init_config = {
+            .can_handle = GIMBAL_YAW_CAN_HANDLE,
+            .tx_id = 0x09U,
+            .rx_id = 0x09U,
+        },
+    };
+    loader_dm_motor = DM_Motor_Init(&loader_config);
+    loader_dm_motor->AutoClearError = 1U; /* 与其余三颗云台 DM4310 保持一致 */
+#endif
+
+#if LOADER_LEGACY_M2006_ENABLE
+    // 旧版 M2006 拨盘配置。
     Motor_Init_Config_s loader_config = {
         .can_init_config = {
             .can_handle = &hfdcan2,
@@ -155,6 +511,7 @@ void ShootInit()
     loader = DJIMotorInit(&loader_config);
 //    USART_PID_AutoTune_BindPrimaryPID(&loader->motor_controller.angle_PID);
 //    USART_PID_AutoTune_BindSecondaryPID(&loader->motor_controller.speed_PID);
+#endif
 
     shoot_pub = PubRegister("shoot_feed", sizeof(Shoot_Upload_Data_s));
     shoot_sub = SubRegister("shoot_cmd", sizeof(Shoot_Ctrl_Cmd_s));
@@ -163,14 +520,13 @@ void ShootInit()
 /* 机器人发射机构控制核心任务 */
 void ShootTask()
 {
+#if LOADER_LEGACY_M2006_ENABLE
     uint32_t now_ms;
     float loader_dt_s;
-    static float friction_l_current = 0;
-    static float friction_r_current = 0;
-    float target_speed = 0;
-
+#endif
     // 从cmd获取控制数据
     SubGetMessage(shoot_sub, &shoot_cmd_recv);
+#if LOADER_LEGACY_M2006_ENABLE
     now_ms = (uint32_t)DWT_GetTimeline_ms();
 
     if (loader_target_initialized == 0U)
@@ -191,22 +547,24 @@ void ShootTask()
         loader_dt_s = 0.05f;
     }
     last_loader_ctrl_ms = now_ms;
+#endif
 
-    // 对shoot mode等于SHOOT_STOP的情况特殊处理,直接停止所有电机(紧急停止)
+#if LOADER_LEGACY_M2006_ENABLE
     if (shoot_cmd_recv.shoot_mode == SHOOT_OFF)
     {
-        DJIMotorStop(friction_l);
-        DJIMotorStop(friction_r);
         DJIMotorStop(loader);
     }
-    else // 恢复运行
+    else
     {
-        DJIMotorEnable(friction_l);
-        DJIMotorEnable(friction_r);
         DJIMotorEnable(loader);
     }
+#endif
 
+    FrictionUpdate();
 
+#if !LOADER_LEGACY_M2006_ENABLE
+    LoaderUpdateManualJog();
+#else
 #if LOADER_AUTOSTEP_TEST_ENABLE
     DJIMotorOuterLoop(loader, ANGLE_LOOP);
 
@@ -289,35 +647,13 @@ void ShootTask()
 
     DJIMotorSetRef(loader, loader_target_angle);
 #endif
+#endif
 				
     
 
-// ==========================================================
-    // 摩擦轮斜坡控制逻辑开始
-    // ==========================================================
-    if (shoot_cmd_recv.friction_mode == FRICTION_ON)
-    {
-        target_speed = FRICTION_FIXED_TARGET_SPEED;
-    }
-    else
-    {
-        target_speed = 0;
-    }
-
-    {
-        friction_l_current = f_Ramp_Calc(friction_l_current, target_speed, FRICTION_RAMP_STEP);
-        friction_r_current = f_Ramp_Calc(friction_r_current, target_speed, FRICTION_RAMP_STEP);
-    }
-
-    // 3. 将平滑后的当前速度下发给底层 PID
-    DJIMotorSetRef(friction_l, friction_l_current);
-    DJIMotorSetRef(friction_r, friction_r_current);
-
-    // ==========================================================
-    // 摩擦轮斜坡控制逻辑结束
-    // ==========================================================
-
-		last_load_mode = shoot_cmd_recv.load_mode;	
+#if LOADER_LEGACY_M2006_ENABLE
+    last_load_mode = shoot_cmd_recv.load_mode;
+#endif
     // 开关弹舱盖
     if (shoot_cmd_recv.lid_mode == LID_CLOSE)
     {
@@ -330,12 +666,17 @@ void ShootTask()
 
     shoot_feedback_data.friction_current = (int16_t)((abs((int)friction_l->measure.real_current) +
                                                       abs((int)friction_r->measure.real_current)) / 2);
+#if LOADER_LEGACY_M2006_ENABLE
     shoot_feedback_data.loader_current = (int16_t)abs((int)loader->measure.real_current);
+#else
+    shoot_feedback_data.loader_current = 0; // 尚未注册拨盘，未采集电流反馈。
+#endif
 
     // 反馈数据,目前暂时没有要设定的反馈数据,后续可能增加应用离线监测以及卡弹反馈
     PubPushMessage(shoot_pub, (void *)&shoot_feedback_data);
 //		USART_Vofa_Justfloat_Transmit(friction_l->measure.speed_aps,friction_l->motor_controller.pid_ref,(float)((int16_t)(friction_l->motor_can_instance->rx_buff[2] << 8 | friction_l->motor_can_instance->rx_buff[3]))*RPM_2_ANGLE_PER_SEC);		
 
+#if LOADER_LEGACY_M2006_ENABLE
     if ((now_ms - last_loader_pid_upload_ms) >= 50U)
     {
         last_loader_pid_upload_ms = now_ms;
@@ -351,5 +692,6 @@ void ShootTask()
                                     loader->motor_controller.speed_PID.Ki,
                                     loader->motor_controller.speed_PID.Kd);
     }
+#endif
 
 }

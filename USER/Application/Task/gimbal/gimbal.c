@@ -1,4 +1,5 @@
 #include "gimbal.h"
+#include "shoot.h"
 #include "robot_def.h"
 #include "dm_motor.h"
 #include "INS_Task.h"
@@ -26,7 +27,7 @@ DM_Motor_Info_Typedef *pitch_big_dm_motor;
  *                              == 1：开环标定（仅输出重力前馈 + NativeKd，第 1、2 步）；
  *                              == 2：纯速度内环自动方波激励（安全区间内 ±30 deg/s，第 3 步）；
  *                              == 3：角度双环自动方波/正弦激励（0°↔-10° 或 0.5Hz 正弦，第 4、5 步）。
- * - g_gimbal_dm_clear_err      == 1：向三颗电机各发一次清错帧 (0xFB) 后自动归零。
+ * - g_gimbal_dm_clear_err      == 1：向四颗电机（含拨弹轮）各发一次清错帧 (0xFB) 后自动归零。
  */
 volatile uint8_t g_gimbal_dm_bench_enable = 0U;
 volatile uint8_t g_gimbal_dm_clear_err = 0U;
@@ -74,7 +75,7 @@ volatile float g_gimbal_yaw_target_deg = 0.0f;
 volatile float g_gimbal_yaw_target_speed_deg_s = 0.0f;
 volatile float g_gimbal_yaw_ff_torque_nm = 0.0f;
 volatile uint8_t g_gimbal_yaw_ff_enable = 1U;
-volatile float g_gimbal_yaw_coulomb_ff_nm = 0.18f;
+volatile float g_gimbal_yaw_coulomb_ff_nm = 0.09f;
 volatile float g_gimbal_yaw_viscous_ff = 0.0f;
 volatile float g_gimbal_yaw_fric_vel_th_ds = 8.0f;
 volatile uint8_t g_gimbal_yaw_settle_bleed_en = 1U;
@@ -208,7 +209,7 @@ Gimbal_Upload_Data_s gimbal_feedback_data; /* 回传给cmd的云台状态信息 
 Gimbal_Ctrl_Cmd_s gimbal_cmd_recv;         /* 来自cmd的控制信息 */
 
 float pitch_target_rad = 0.0f;
-volatile float gimbal_yaw_vel_ff_gain = 1.0f;
+volatile float gimbal_yaw_vel_ff_gain = 0.80f;
 volatile float gimbal_yaw_acc_ff_gain = 0.02f; /* 等效转动惯量前馈 J_ff [N*m/(rad/s^2)] */
 volatile float gimbal_pitch_vel_ff_gain = 1.0f;
 volatile float gimbal_pitch_acc_ff_gain = 0.0f;
@@ -953,11 +954,11 @@ void Update_Gimbal_To_Vision_Packet(void)
     gimbal_tx_data.q[2] = gimba_IMU_data->q[2]; // y
     gimbal_tx_data.q[3] = gimba_IMU_data->q[3]; // z
 
-    gimbal_tx_data.yaw   = gimba_IMU_data->Yaw;
-    gimbal_tx_data.pitch = gimba_IMU_data->Pitch;
+    gimbal_tx_data.yaw   = gimba_IMU_data->YawRad;
+    gimbal_tx_data.pitch = gimba_IMU_data->PitchRad;
 
-    gimbal_tx_data.yaw_vel   = gimba_IMU_data->Gyro[IMU_GYRO_INDEX_YAW];
-    gimbal_tx_data.pitch_vel = gimba_IMU_data->Gyro[IMU_GYRO_INDEX_PITCH];
+    gimbal_tx_data.yaw_vel   = gimba_IMU_data->Gyro[IMU_GYRO_INDEX_YAW] * DegreesToRadians;
+    gimbal_tx_data.pitch_vel = gimba_IMU_data->Gyro[IMU_GYRO_INDEX_PITCH] * DegreesToRadians;
 
     gimbal_tx_data.mode = 1;
     gimbal_tx_data.bullet_speed = 25.0f;
@@ -1067,7 +1068,7 @@ void GimbalTask(void)
     SubGetMessage(gimbal_sub, &gimbal_cmd_recv);
     pitch_target_rad = gimbal_cmd_recv.pitch;
 
-    /* 调试清错开关：置 1 后向 3 颗电机登记一次 0xFB 清错请求，由 CAN_Task 统一错峰发送 */
+    /* 调试清错开关：置 1 后向 4 颗电机（含拨弹轮）登记一次 0xFB 清错请求，由 CAN_Task 统一错峰发送 */
     if (g_gimbal_dm_clear_err != 0U)
     {
         g_gimbal_dm_clear_err = 0U;
@@ -1075,6 +1076,7 @@ void GimbalTask(void)
         {
             DM_Motor_Request_Clear_Error(motors[i]);
         }
+        Shoot_RequestLoaderClearError();
     }
 
     /* 遥控器在线且拨入急停/互锁时 (rc_estop == 1) 拥有一票否决权，立即硬件失能；

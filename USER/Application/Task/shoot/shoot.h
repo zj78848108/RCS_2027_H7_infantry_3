@@ -14,6 +14,7 @@ typedef enum
 {
     FRICTION_OFF = 0,
     FRICTION_ON,
+    FRICTION_DR16_TEST,
 } friction_mode_e;
 
 typedef enum
@@ -29,7 +30,11 @@ typedef enum
     LOAD_1_BULLET,
     LOAD_3_BULLET,
     LOAD_BURSTFIRE,
+    LOAD_MANUAL_JOG,
 } loader_mode_e;
+
+#define LOADER_JOG_MIN_VELOCITY_RAD_S (-10.0f)
+#define LOADER_JOG_MAX_VELOCITY_RAD_S (10.0f)
 
 /* 历史弹速枚举；Control 仍写入 25，本次不改变枚举或弹速选择逻辑。 */
 typedef enum
@@ -52,12 +57,21 @@ typedef struct
     Bullet_Speed_e bullet_speed;
     uint8_t rest_heat;
     float shoot_rate; // 连发射频，单位发/秒
+    float loader_jog_velocity_rad_s;
+    uint32_t loader_jog_tick_ms;
+    uint8_t friction_test_ramp_allowed;
+    uint32_t friction_test_tick_ms;
+    uint8_t loader_dm_active; /* 与三颗云台 DM4310 同源：gimbal_mode != GIMBAL_ZERO_FORCE */
+    uint8_t loader_rc_estop;  /* 1: 遥控器在线急停/互锁/IMU异常，一票否决强制 0xFD 失能 */
 } Shoot_Ctrl_Cmd_s;
 
 typedef struct
 {
     int16_t friction_current;
     int16_t loader_current;
+    uint8_t friction_stopped;
+    uint8_t friction_ready;
+    uint32_t friction_feedback_tick_ms;
 } Shoot_Upload_Data_s;
 #pragma pack(pop)
 
@@ -79,5 +93,10 @@ void ShootInit();
  * 
  */
 void ShootTask();
+
+/**
+ * @brief 向拨弹轮 DM4310 登记一次清错请求 (0xFB) 并清除软件堵转锁存
+ */
+void Shoot_RequestLoaderClearError(void);
 
 #endif // SHOOT_H

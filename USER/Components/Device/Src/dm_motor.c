@@ -15,6 +15,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "dm_motor.h"
 #include "stm32h7xx_hal.h"
+#include <math.h>
 #include <stdlib.h> // 包含 malloc
 #include <string.h> // 包含 memset
 
@@ -145,6 +146,7 @@ DM_Motor_Info_Typedef* DM_Motor_Init(DM_Motor_Init_Config_s *config)
     instance->ClearErrorPending = 0U;
     instance->AutoClearError = 1U;
     instance->LastCmdMs = HAL_GetTick() - 1000U;
+
 		
 		if (dm_idx < DM_MOTOR_CNT) {
         dm_motor_instance[dm_idx++] = instance;
@@ -228,8 +230,9 @@ uint8_t DM_Motor_Command(DM_Motor_Info_Typedef *DM_Motor, DM_Motor_CMD_Type_e CM
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
 
-    // 恢复基础 ID (防止之前使用了位置/速度模式导致 ID 发生偏移)
-    instance->txconf.Identifier = DM_Motor->FDCANFrame.TxIdentifier;
+    // SPEED 模式的管理帧与速度给定使用同一模式地址。
+    instance->txconf.Identifier = DM_Motor->FDCANFrame.TxIdentifier +
+        ((DM_Motor->Control_Mode == VELOCITY) ? 0x200U : 0U);
     instance->txconf.DataLength = FDCAN_DLC_BYTES_8;
 
     // 达妙指令前7个字节固定为 0xFF
@@ -335,16 +338,12 @@ uint8_t DM_Motor_CAN_TxMessage(DM_Motor_Info_Typedef *DM_Motor, float Postion, f
         
         // 利用现成的 txconf 动态修改发送 ID
         instance->txconf.Identifier = DM_Motor->FDCANFrame.TxIdentifier + 0x200;
-        instance->txconf.DataLength = FDCAN_DLC_BYTES_8;
+        instance->txconf.DataLength = FDCAN_DLC_BYTES_4;
         
         tx_buff[0] = *(Velocity_Tmp);
         tx_buff[1] = *(Velocity_Tmp + 1);
         tx_buff[2] = *(Velocity_Tmp + 2);
         tx_buff[3] = *(Velocity_Tmp + 3);
-        tx_buff[4] = 0;
-        tx_buff[5] = 0;
-        tx_buff[6] = 0;
-        tx_buff[7] = 0;
     }
      
     // 打包完毕，调用你的 BSP 接口将数据推入硬件 FIFO
@@ -620,6 +619,17 @@ void DM_Motor_Set_PosVel_Target(DM_Motor_Info_Typedef *motor, float pos, float v
     if (motor == NULL) return;
     motor->Control_Info.Position = pos;
     motor->Control_Info.Velocity = vel_limit; // 在该模式下，这是最大速度限制
+}
+
+void DM_Motor_Set_Velocity_Target(DM_Motor_Info_Typedef *motor, float velocity_rad_s)
+{
+    if (motor == NULL || motor->Control_Mode != VELOCITY)
+    {
+        return;
+    }
+    motor->Control_Info.Velocity = isfinite(velocity_rad_s)
+        ? DM_Clamp(velocity_rad_s, -motor->Param_Range.V_MAX, motor->Param_Range.V_MAX)
+        : 0.0f;
 }
 
 

@@ -229,6 +229,8 @@ static void DecodeDJIMotor(CANInstance *_instance)
     else if (measure->ecd - measure->last_ecd < -4096)
         measure->total_round++;
     measure->total_angle = measure->total_round * 360 + measure->angle_single_round;
+    motor->last_feedback_ms = HAL_GetTick();
+    motor->feedback_received = 1U;
 }
 
 static void DJIMotorLostCallback(void *motor_ptr)

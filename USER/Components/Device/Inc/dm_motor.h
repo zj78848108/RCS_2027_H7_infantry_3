@@ -189,6 +189,7 @@ extern void DM_Motor_Reset_PID(DM_Motor_Info_Typedef *motor);
 extern void DM_Motor_Request_Clear_Error(DM_Motor_Info_Typedef *motor);
 extern void DM_Motor_Set_MIT_Target(DM_Motor_Info_Typedef *motor, float pos, float vel, float kp, float kd, float torq);
 extern void DM_Motor_Set_PosVel_Target(DM_Motor_Info_Typedef *motor, float pos, float vel_limit);
+extern void DM_Motor_Set_Velocity_Target(DM_Motor_Info_Typedef *motor, float velocity_rad_s);
 
 extern void DM_Motor_Control(void);
 extern void DM_Motor_Enable_All(void);

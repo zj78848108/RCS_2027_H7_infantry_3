@@ -325,6 +325,8 @@ static uint8_t s_dr16_yaw_lock_captured = 0U;
 static float s_dr16_yaw_lock_imu_rad = 0.0f;
 static DR16_Ctrl_State_e s_dr16_last_state = DR16_CTRL_OFFLINE;
 static uint8_t s_dr16_last_led_code = 0xFFU;
+/* 折叠挡等待项：bit0 Yaw 归中，bit1 大 Pitch 反馈，bit2 摩擦轮停稳。 */
+static volatile uint8_t g_dr16_fold_block_mask;
 
 static int16_t DR16_ApplyDeadband(int16_t raw)
 {
@@ -333,6 +335,27 @@ static int16_t DR16_ApplyDeadband(int16_t raw)
         return 0;
     }
     return raw;
+}
+
+static void DR16_SetLoaderJogCommand(const DR16_Info_t *rc)
+{
+    int16_t loader_stick = DR16_ApplyDeadband(rc->data.channel[3]);
+    if (loader_stick > 660)
+    {
+        loader_stick = 660;
+    }
+    else if (loader_stick < -660)
+    {
+        loader_stick = -660;
+    }
+    shoot_cmd_send.load_mode = LOAD_MANUAL_JOG;
+    shoot_cmd_send.loader_jog_tick_ms = HAL_GetTick();
+    if (loader_stick != 0)
+    {
+        /* ch3>0 为正转拨弹 (-vel)，ch3<0 为反推退弹 (+vel) */
+        shoot_cmd_send.loader_jog_velocity_rad_s =
+            LOADER_JOG_MIN_VELOCITY_RAD_S * ((float)loader_stick / 660.0f);
+    }
 }
 
 static void DR16_UpdateStatusLED(DR16_Ctrl_State_e state, uint8_t vision_tracking)
@@ -413,10 +436,10 @@ static void DR16_SetZeroForceOutputs(uint8_t rc_estop, DR16_Ctrl_State_e state)
  * @note  DR16.c 中 switch_value[1] 为左拨杆 (bits 7:6)，switch_value[0] 为右拨杆 (bits 5:4)：
  *        - 遥控器离线      ：安全失能 (不封锁 VS bench 单轴台架调试开关，重连后强制重新互锁)；
  *        - 左 DOWN + 任意  ：硬件急停 (一票否决强制 0xFD 脱力)；
- *        - 左 MID  + 任意  ：安全保护 (三轴原地锁姿，屏蔽摇杆与视觉)；
- *        - 左 UP   + 右 DOWN：手动模式 + 大 Pitch 一键折叠坐底卸载 (0 发热)；
- *        - 左 UP   + 右 MID ：手动模式 + 大 Pitch 一键展开锁顶；
- *        - 左 UP   + 右 UP  ：大 Pitch 展开锁顶 + 视觉自瞄 (完全听从上位机指令，无目标原地稳态保持)。
+ *        - 左 MID  + 任意  ：安全保护 (三轴原地锁姿，摩擦轮快速刹停，拨盘保持使能锁零速，屏蔽摇杆与视觉)；
+ *        - 左 UP   + 右 DOWN：手动模式 + 大 Pitch 一键折叠坐底卸载 (摩擦轮快速刹停低于阈值后再落臂)；
+ *        - 左 UP   + 右 MID ：手动模式 + 大 Pitch 一键展开锁顶 (展开后启摩擦轮，ch3 控拨弹/反推退弹)；
+ *        - 左 UP   + 右 UP  ：大 Pitch 展开锁顶 + 视觉自瞄 (展开后启摩擦轮，ch3 控拨弹/反推退弹)。
  */
 static void DR16_ControlSet(void)
 {
@@ -437,6 +460,10 @@ static void DR16_ControlSet(void)
     shoot_cmd_send.friction_mode = FRICTION_OFF;
     shoot_cmd_send.load_mode = LOAD_STOP;
     shoot_cmd_send.shoot_rate = 0;
+    shoot_cmd_send.loader_jog_velocity_rad_s = 0.0f;
+    shoot_cmd_send.friction_test_ramp_allowed = 0U;
+    shoot_cmd_send.friction_test_tick_ms = HAL_GetTick();
+    g_dr16_fold_block_mask = 0U;
 
     if ((rc == NULL) || !DR16_IsOnline())
     {
@@ -459,7 +486,7 @@ static void DR16_ControlSet(void)
         return;
     }
 
-    /* 2. 左拨杆 MID = 安全保护（原地锁姿，屏蔽摇杆与视觉），同样完成互锁解锁 */
+    /* 2. 左拨杆 MID = 云台原地锁姿，摩擦轮快速刹停，拨盘保持使能锁零速，屏蔽摇杆与视觉。 */
     if (left_sw == DR16_SWITCH_MIDDLE)
     {
         s_dr16_armed = 1U;
@@ -468,6 +495,7 @@ static void DR16_ControlSet(void)
             DR16_SetZeroForceOutputs(1U, DR16_CTRL_ESTOP);
             return;
         }
+        shoot_cmd_send.friction_test_ramp_allowed = 1U;
 
         if (s_dr16_last_state != DR16_CTRL_SAFE_HOLD)
         {
@@ -512,14 +540,29 @@ static void DR16_ControlSet(void)
                       (yaw_dm_motor != NULL) &&
                       (yaw_dm_motor->Data.rx_count > 0U) &&
                       isfinite(yaw_dm_motor->Data.Position);
+    const uint32_t big_pitch_feedback_ms = (pitch_big_dm_motor != NULL) ? pitch_big_dm_motor->Data.last_rx_ms : 0U;
+    const uint32_t now_ms = HAL_GetTick();
     bool big_pos_ok = (pitch_big_dm_motor != NULL) &&
                       (pitch_big_dm_motor->Data.rx_count > 0U) &&
+                      (pitch_big_dm_motor->Data.State == 1U) &&
+                      ((uint32_t)(now_ms - big_pitch_feedback_ms) <= 30U) &&
                       isfinite(pitch_big_dm_motor->Data.Position);
     float big_pitch_pos = big_pos_ok ? pitch_big_dm_motor->Data.Position : 0.0f;
     bool yaw_free_to_move = big_pos_ok && (big_pitch_pos >= GIMBAL_PITCH_BIG_YAW_UNLOCK_RAD);
+    const bool friction_test_unfolded = big_pos_ok &&
+        (big_pitch_pos >= GIMBAL_PITCH_BIG_HOLD_ENTER_RAD) &&
+        (fabsf(pitch_big_dm_motor->Data.Velocity) <= 0.20f);
+    const bool friction_stopped = (shoot_fetch_data.friction_stopped != 0U) &&
+        ((uint32_t)(now_ms - shoot_fetch_data.friction_feedback_tick_ms) <= 30U);
+    shoot_cmd_send.friction_test_ramp_allowed = 1U;
 
     if (right_sw == DR16_SWITCH_UP)
     {
+        if (friction_test_unfolded)
+        {
+            shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
+        }
+        DR16_SetLoaderJogCommand(rc);
         /* 左上 + 右上：展开且视觉自瞄（反向联锁：大 Pitch 未抬过 0.85 rad 前原地锁死 Yaw 绝不转动） */
         attitude_t *imu = INS_GetOutput();
         s_dr16_yaw_fold_aligned = 0U;
@@ -674,7 +717,9 @@ static void DR16_ControlSet(void)
         gimbal_cmd_send.pitch_vel = pitch_vel_cmd_rad_s;
         gimbal_cmd_send.pitch_acc = 0.0f;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
-        gimbal_cmd_send.big_pitch_state = (s_dr16_yaw_fold_aligned != 0U)
+        g_dr16_fold_block_mask = (uint8_t)((s_dr16_yaw_fold_aligned == 0U ? 1U : 0U) |
+                                           (!big_pos_ok ? 2U : 0U) | (!friction_stopped ? 4U : 0U));
+        gimbal_cmd_send.big_pitch_state = (g_dr16_fold_block_mask == 0U)
                                               ? GIMBAL_BIG_PITCH_FOLD
                                               : GIMBAL_BIG_PITCH_HOLD;
         gimbal_cmd_send.rc_estop = 0U;
@@ -690,6 +735,12 @@ static void DR16_ControlSet(void)
     {
         /* 左上 + 右中：手动展开（反向联锁：大 Pitch 未抬过 0.85 rad 前原地锁死 Yaw 绝不转动） */
         attitude_t *imu = INS_GetOutput();
+        /* 暂不在手动展开挡自动起摩擦轮，台架调试期间避免意外启转 */
+        // if (friction_test_unfolded)
+        // {
+        //     shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
+        // }
+        DR16_SetLoaderJogCommand(rc);
         s_dr16_yaw_fold_aligned = 0U;
         s_dr16_yaw_align_cnt = 0U;
 
@@ -1253,6 +1304,10 @@ void Control_Task(void const * argument)
 #ifdef GIMBAL_BOARD
 	    CANCommSend(cmd_can_comm, (void *)&chassis_cmd_send);
 #endif // GIMBAL_BOARD
+#if CONTROL_USE_DR16
+	     shoot_cmd_send.loader_rc_estop = gimbal_cmd_send.rc_estop;
+	     shoot_cmd_send.loader_dm_active = (gimbal_cmd_send.gimbal_mode != GIMBAL_ZERO_FORCE) ? 1U : 0U;
+#endif
 	     PubPushMessage(shoot_cmd_pub, (void *)&shoot_cmd_send);
 	     PubPushMessage(gimbal_cmd_pub, (void *)&gimbal_cmd_send);
 

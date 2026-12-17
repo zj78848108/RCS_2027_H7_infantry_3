@@ -67,7 +67,7 @@ typedef struct
 #define GIMBAL_YAW_TOTAL_FF_MAX_NM      (2.5f)   /* Yaw 总力矩前馈硬限幅 (N*m) */
 
 /* F405 实车参数原值宏（自动按 RadiansToDegrees 换算进 H7 deg/s 链路，可直接改此处） */
-#define GIMBAL_F405_YAW_KP_RAD_PER_DEG  (8.0f * DegreesToRadians)   /* rad/s per deg -> 8.0 (deg/s)/deg (实测整定) */
+#define GIMBAL_F405_YAW_KP_RAD_PER_DEG  (11.0f * DegreesToRadians)  /* rad/s per deg -> 11.0 (deg/s)/deg (实测整定) */
 #define GIMBAL_F405_YAW_KI_RAD_PER_DEGS (0.5f * DegreesToRadians)   /* rad/s per deg*s -> 0.5 (deg/s)/(deg*s) (实测整定) */
 #define GIMBAL_F405_YAW_I_LIMIT_RAD_S   (0.08f)                     /* rad/s -> 4.58 deg/s */
 #define GIMBAL_F405_YAW_SPD_LIMIT_RAD_S (650.0f * DegreesToRadians) /* rad/s -> 650.0 deg/s (实测整定，底层受 VMAX=10 限幅) */
@@ -228,7 +228,7 @@ extern DM_Motor_Info_Typedef *yaw_dm_motor;
 extern DM_Motor_Info_Typedef *pitch_small_dm_motor;
 extern DM_Motor_Info_Typedef *pitch_big_dm_motor;
 extern volatile uint8_t g_gimbal_dm_bench_enable;   /* 0: 硬件失能并轮询反馈(绝对安全); 1: 使能电机 */
-extern volatile uint8_t g_gimbal_dm_clear_err;      /* 置 1 触发一次 3 颗电机清错 (0xFB)，随后自动清零 */
+extern volatile uint8_t g_gimbal_dm_clear_err;      /* 置 1 触发一次 4 颗电机（含拨弹轮）清错 (0xFB) 及堵转锁存复位，随后自动清零 */
 extern volatile uint8_t g_gimbal_pitch_lock_enable;       /* 0: 小Pitch锁零力矩; 1: 开启小Pitch闭环/调试模式 */
 extern volatile uint8_t g_gimbal_pitch_test_mode;         /* 0:正常双环; 1:开环重力+Kd; 2:速度内环方波; 3:角度双环方波/正弦 */
 extern volatile float g_gimbal_pitch_target_deg;          /* 角度+速度双环目标角 (deg, 0=水平, 负=抬头, 正=低头) */
@@ -254,7 +254,7 @@ extern volatile float g_gimbal_yaw_target_deg;            /* Yaw 多圈连续目
 extern volatile float g_gimbal_yaw_target_speed_deg_s;    /* Yaw 纯速度测试目标角速度 (deg/s, 左转正) */
 extern volatile float g_gimbal_yaw_ff_torque_nm;          /* Yaw 附加常值前馈力矩 (N*m, 默认 0) */
 extern volatile uint8_t g_gimbal_yaw_ff_enable;           /* Yaw 前馈总开关 (1: 开启速度+惯量+摩擦前馈; 0: 关闭便于对比) */
-extern volatile float g_gimbal_yaw_coulomb_ff_nm;         /* Yaw 滑环库仑摩擦前馈幅值 Kc (N*m, 默认 0.15) */
+extern volatile float g_gimbal_yaw_coulomb_ff_nm;         /* Yaw 滑环库仑摩擦前馈幅值 Kc (N*m, 默认 0.09) */
 extern volatile float g_gimbal_yaw_viscous_ff;            /* Yaw 粘滞阻尼前馈系数 Kv (N*m/(rad/s), 默认 0.0) */
 extern volatile float g_gimbal_yaw_fric_vel_th_ds;        /* Yaw 库仑摩擦 tanh 平滑过渡角速度阈值 (deg/s, 默认 8.0) */
 extern volatile uint8_t g_gimbal_yaw_settle_bleed_en;     /* Yaw 停稳进入误差带后柔和泄放残余积分防抖动 (默认 1) */
