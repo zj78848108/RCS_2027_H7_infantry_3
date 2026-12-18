@@ -50,80 +50,87 @@ const DM_OFF = {
 };
 
 const PARAM_DEFS = [
-  // Bench & mode switches
-  { key: 'g_gimbal_dm_bench_enable', group: 'bench', label: '台架总使能 (Bench Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_dm_bench_enable' },
-  { key: 'g_gimbal_yaw_lock_enable', group: 'bench', label: 'Yaw 闭环使能 (Yaw Lock)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_lock_enable' },
-  { key: 'g_gimbal_yaw_test_mode', group: 'bench', label: '测试模式 (0角度/1速度/2正弦)', type: 'u8', min: 0, max: 2, step: 1, symbol: 'g_gimbal_yaw_test_mode' },
-  { key: 'g_gimbal_yaw_target_deg', group: 'bench', label: '目标角度 (deg)', type: 'f32', min: -3600, max: 3600, step: 1, symbol: 'g_gimbal_yaw_target_deg' },
-  { key: 'g_gimbal_yaw_target_speed_deg_s', group: 'bench', label: '纯速度目标 (deg/s)', type: 'f32', min: -300, max: 300, step: 5, symbol: 'g_gimbal_yaw_target_speed_deg_s' },
-  { key: 'g_gimbal_dm_clear_err', group: 'bench', label: '清错触发 (0xFB)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_dm_clear_err' },
-  { key: 'g_gimbal_big_pitch_deploy_enable', group: 'bench', label: '大 Pitch 展开 (Deploy Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_big_pitch_deploy_enable' },
-  { key: 'g_gimbal_big_pitch_deploy_pos', group: 'bench', label: '大 Pitch 展开目标角 (rad)', type: 'f32', min: 0.10, max: 1.50, step: 0.01, symbol: 'g_gimbal_big_pitch_deploy_pos' },
-  { key: 'g_gimbal_big_pitch_ramp_rate', group: 'bench', label: '大 Pitch 上升速度 (rad/s)', type: 'f32', min: 0.3, max: 3.5, step: 0.1, symbol: 'g_gimbal_big_pitch_ramp_rate' },
-  { key: 'g_gimbal_big_pitch_fold_rate', group: 'bench', label: '大 Pitch 下落速度 (rad/s)', type: 'f32', min: 0.3, max: 3.5, step: 0.1, symbol: 'g_gimbal_big_pitch_fold_rate' },
-  { key: 'g_gimbal_big_pitch_hold_torque', group: 'bench', label: '大 Pitch 顶限位保持力矩 (Nm)', type: 'f32', min: 0.0, max: 3.0, step: 0.1, symbol: 'g_gimbal_big_pitch_hold_torque' },
-  { key: 'g_gimbal_pitch_lock_enable', group: 'bench', label: '小 Pitch 闭环使能 (Small Pitch Lock)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_pitch_lock_enable' },
-  { key: 'g_gimbal_pitch_target_deg', group: 'bench', label: '小 Pitch 目标角 (deg, 0=水平, 负=抬头)', type: 'f32', min: -27.0, max: 21.5, step: 0.5, symbol: 'g_gimbal_pitch_target_deg' },
+  // Shared bench switches
+  { key: 'g_gimbal_dm_bench_enable', group: 'bench', axes: ['yaw', 'pitch'], label: '台架总使能 (Bench Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_dm_bench_enable' },
+  { key: 'g_gimbal_dm_clear_err', group: 'bench', axes: ['yaw', 'pitch'], label: '清错触发 (0xFB)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_dm_clear_err' },
+
+  // Yaw bench & Big Pitch switches
+  { key: 'g_gimbal_yaw_lock_enable', group: 'bench', axes: ['yaw'], label: 'Yaw 闭环使能 (Yaw Lock)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_lock_enable' },
+  { key: 'g_gimbal_yaw_test_mode', group: 'bench', axes: ['yaw'], label: '测试模式 (0角度/1速度/2正弦)', type: 'u8', min: 0, max: 2, step: 1, symbol: 'g_gimbal_yaw_test_mode' },
+  { key: 'g_gimbal_yaw_target_deg', group: 'bench', axes: ['yaw'], label: '目标角度 (deg)', type: 'f32', min: -3600, max: 3600, step: 1, symbol: 'g_gimbal_yaw_target_deg' },
+  { key: 'g_gimbal_yaw_target_speed_deg_s', group: 'bench', axes: ['yaw'], label: '纯速度目标 (deg/s)', type: 'f32', min: -300, max: 300, step: 5, symbol: 'g_gimbal_yaw_target_speed_deg_s' },
+  { key: 'g_gimbal_big_pitch_deploy_enable', group: 'bench', axes: ['yaw'], label: '大 Pitch 展开 (Deploy Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_big_pitch_deploy_enable' },
+  { key: 'g_gimbal_big_pitch_deploy_pos', group: 'bench', axes: ['yaw'], label: '大 Pitch 展开目标角 (rad)', type: 'f32', min: 0.10, max: 1.50, step: 0.01, symbol: 'g_gimbal_big_pitch_deploy_pos' },
+  { key: 'g_gimbal_big_pitch_ramp_rate', group: 'bench', axes: ['yaw'], label: '大 Pitch 上升速度 (rad/s)', type: 'f32', min: 0.3, max: 3.5, step: 0.1, symbol: 'g_gimbal_big_pitch_ramp_rate' },
+  { key: 'g_gimbal_big_pitch_fold_rate', group: 'bench', axes: ['yaw'], label: '大 Pitch 下落速度 (rad/s)', type: 'f32', min: 0.3, max: 3.5, step: 0.1, symbol: 'g_gimbal_big_pitch_fold_rate' },
+  { key: 'g_gimbal_big_pitch_hold_torque', group: 'bench', axes: ['yaw'], label: '大 Pitch 顶限位保持力矩 (Nm)', type: 'f32', min: 0.0, max: 3.0, step: 0.1, symbol: 'g_gimbal_big_pitch_hold_torque' },
 
   // Step 1: Speed loop (NativeKd + speed_PID.Ki)
-  { key: 'yaw_native_kd', group: 'speed', label: 'NativeKd (达妙原生阻尼)', type: 'f32', min: 0, max: 4.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.NativeKd },
-  { key: 'yaw_spd_ki', group: 'speed', label: 'speed_PID.Ki (速度积分)', type: 'f32', min: 0, max: 0.3, step: 0.005, ptr: 'yaw_dm_motor', offset: DM_OFF.speed_PID_Ki },
-  { key: 'yaw_spd_ilim', group: 'speed', label: 'speed_PID.IntegralLimit (Nm)', type: 'f32', min: 0, max: 2.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.speed_PID_IntegralLimit },
-  { key: 'yaw_spd_lpf', group: 'speed', label: 'SpeedFeedbackLPFAlpha', type: 'f32', min: 0.05, max: 1.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.SpeedFeedbackLPFAlpha },
-  { key: 'yaw_max_torque', group: 'speed', label: 'MaxTorqueLimit (Nm)', type: 'f32', min: 0.5, max: 6.0, step: 0.1, ptr: 'yaw_dm_motor', offset: DM_OFF.MaxTorqueLimit },
+  { key: 'yaw_native_kd', group: 'speed', axes: ['yaw'], label: 'NativeKd (达妙原生阻尼)', type: 'f32', min: 0, max: 4.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.NativeKd },
+  { key: 'yaw_spd_ki', group: 'speed', axes: ['yaw'], label: 'speed_PID.Ki (速度积分)', type: 'f32', min: 0, max: 0.3, step: 0.005, ptr: 'yaw_dm_motor', offset: DM_OFF.speed_PID_Ki },
+  { key: 'yaw_spd_ilim', group: 'speed', axes: ['yaw'], label: 'speed_PID.IntegralLimit (Nm)', type: 'f32', min: 0, max: 2.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.speed_PID_IntegralLimit },
+  { key: 'yaw_spd_lpf', group: 'speed', axes: ['yaw'], label: 'SpeedFeedbackLPFAlpha', type: 'f32', min: 0.05, max: 1.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.SpeedFeedbackLPFAlpha },
+  { key: 'yaw_max_torque', group: 'speed', axes: ['yaw'], label: 'MaxTorqueLimit (Nm)', type: 'f32', min: 0.5, max: 6.0, step: 0.1, ptr: 'yaw_dm_motor', offset: DM_OFF.MaxTorqueLimit },
 
   // Step 2: Position loop
-  { key: 'yaw_ang_kp', group: 'angle', label: 'angle_PID.Kp ((deg/s)/deg)', type: 'f32', min: 0, max: 25.0, step: 0.2, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_Kp },
-  { key: 'yaw_ang_ki', group: 'angle', label: 'angle_PID.Ki', type: 'f32', min: 0, max: 5.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_Ki },
-  { key: 'yaw_ang_ilim', group: 'angle', label: 'angle_PID.IntegralLimit (deg/s)', type: 'f32', min: 0, max: 30.0, step: 0.5, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_IntegralLimit },
-  { key: 'yaw_ang_deadband', group: 'angle', label: 'angle_PID.DeadBand (deg)', type: 'f32', min: 0, max: 2.0, step: 0.01, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_DeadBand },
-  { key: 'g_gimbal_yaw_settle_bleed_en', group: 'angle', label: '停稳积分泄放开关', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_settle_bleed_en' },
+  { key: 'yaw_ang_kp', group: 'angle', axes: ['yaw'], label: 'angle_PID.Kp ((deg/s)/deg)', type: 'f32', min: 0, max: 25.0, step: 0.2, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_Kp },
+  { key: 'yaw_ang_ki', group: 'angle', axes: ['yaw'], label: 'angle_PID.Ki', type: 'f32', min: 0, max: 5.0, step: 0.05, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_Ki },
+  { key: 'yaw_ang_ilim', group: 'angle', axes: ['yaw'], label: 'angle_PID.IntegralLimit (deg/s)', type: 'f32', min: 0, max: 30.0, step: 0.5, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_IntegralLimit },
+  { key: 'yaw_ang_deadband', group: 'angle', axes: ['yaw'], label: 'angle_PID.DeadBand (deg)', type: 'f32', min: 0, max: 2.0, step: 0.01, ptr: 'yaw_dm_motor', offset: DM_OFF.angle_PID_DeadBand },
+  { key: 'g_gimbal_yaw_settle_bleed_en', group: 'angle', axes: ['yaw'], label: '停稳积分泄放开关', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_settle_bleed_en' },
 
   // Step 3: Feedforward
-  { key: 'g_gimbal_yaw_ff_enable', group: 'ff', label: '前馈总开关 (FF Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_ff_enable' },
-  { key: 'gimbal_yaw_vel_ff_gain', group: 'ff', label: '速度前馈增益 (vel_ff_gain)', type: 'f32', min: 0, max: 1.5, step: 0.05, symbol: 'gimbal_yaw_vel_ff_gain' },
-  { key: 'gimbal_yaw_acc_ff_gain', group: 'ff', label: '惯量前馈 J_ff (acc_ff_gain)', type: 'f32', min: 0, max: 0.25, step: 0.005, symbol: 'gimbal_yaw_acc_ff_gain' },
-  { key: 'g_gimbal_yaw_coulomb_ff_nm', group: 'ff', label: '库仑摩擦前馈 Kc (Nm)', type: 'f32', min: 0, max: 0.6, step: 0.01, symbol: 'g_gimbal_yaw_coulomb_ff_nm' },
-  { key: 'g_gimbal_yaw_fric_vel_th_ds', group: 'ff', label: '摩擦 tanh 阈值 (deg/s)', type: 'f32', min: 1.0, max: 60.0, step: 0.5, symbol: 'g_gimbal_yaw_fric_vel_th_ds' },
-  { key: 'g_gimbal_yaw_viscous_ff', group: 'ff', label: '粘滞阻尼前馈 Kv', type: 'f32', min: 0, max: 0.5, step: 0.01, symbol: 'g_gimbal_yaw_viscous_ff' },
-  { key: 'g_gimbal_yaw_ff_torque_nm', group: 'ff', label: '常值附加力矩前馈 (Nm)', type: 'f32', min: -1.5, max: 1.5, step: 0.02, symbol: 'g_gimbal_yaw_ff_torque_nm' },
+  { key: 'g_gimbal_yaw_ff_enable', group: 'ff', axes: ['yaw'], label: '前馈总开关 (FF Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_yaw_ff_enable' },
+  { key: 'gimbal_yaw_vel_ff_gain', group: 'ff', axes: ['yaw'], label: '速度前馈增益 (vel_ff_gain)', type: 'f32', min: 0, max: 1.5, step: 0.05, symbol: 'gimbal_yaw_vel_ff_gain' },
+  { key: 'gimbal_yaw_acc_ff_gain', group: 'ff', axes: ['yaw'], label: '惯量前馈 J_ff (acc_ff_gain)', type: 'f32', min: 0, max: 0.25, step: 0.005, symbol: 'gimbal_yaw_acc_ff_gain' },
+  { key: 'g_gimbal_yaw_coulomb_ff_nm', group: 'ff', axes: ['yaw'], label: '库仑摩擦前馈 Kc (Nm)', type: 'f32', min: 0, max: 0.6, step: 0.01, symbol: 'g_gimbal_yaw_coulomb_ff_nm' },
+  { key: 'g_gimbal_yaw_fric_vel_th_ds', group: 'ff', axes: ['yaw'], label: '摩擦 tanh 阈值 (deg/s)', type: 'f32', min: 1.0, max: 60.0, step: 0.5, symbol: 'g_gimbal_yaw_fric_vel_th_ds' },
+  { key: 'g_gimbal_yaw_viscous_ff', group: 'ff', axes: ['yaw'], label: '粘滞阻尼前馈 Kv', type: 'f32', min: 0, max: 0.5, step: 0.01, symbol: 'g_gimbal_yaw_viscous_ff' },
+  { key: 'g_gimbal_yaw_ff_torque_nm', group: 'ff', axes: ['yaw'], label: '常值附加力矩前馈 (Nm)', type: 'f32', min: -1.5, max: 1.5, step: 0.02, symbol: 'g_gimbal_yaw_ff_torque_nm' },
 
-  // Small Pitch
-  { key: 'g_gimbal_pitch_lock_enable', group: 'pitch', label: '小Pitch 闭环使能', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_pitch_lock_enable' },
-  { key: 'g_gimbal_pitch_test_mode', group: 'pitch', label: '测试模式 (0正常/1重力Kd/2速度方波/3角度波)', type: 'u8', min: 0, max: 3, step: 1, symbol: 'g_gimbal_pitch_test_mode' },
-  { key: 'g_gimbal_pitch_target_deg', group: 'pitch', label: '目标角 (deg, 0=水平, 负=抬头)', type: 'f32', min: -27.0, max: 21.5, step: 0.5, symbol: 'g_gimbal_pitch_target_deg' },
-  { key: 'g_gimbal_pitch_gravity_ff', group: 'pitch', label: '重力前馈 K_g (Nm)', type: 'f32', min: -3.0, max: 3.0, step: 0.02, symbol: 'g_gimbal_pitch_gravity_ff' },
-  { key: 'g_gimbal_pitch_target_speed_deg_s', group: 'pitch', label: '手动速度目标 (deg/s)', type: 'f32', min: -120, max: 120, step: 5, symbol: 'g_gimbal_pitch_target_speed_deg_s' },
-  { key: 'g_gimbal_pitch_speed_test_enable', group: 'pitch', label: '手动速度模式开关', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_pitch_speed_test_enable' },
-  { key: 'g_gimbal_pitch_speed_wave_amp_ds', group: 'pitch', label: 'mode=2 方波幅值 (deg/s)', type: 'f32', min: 5, max: 120, step: 5, symbol: 'g_gimbal_pitch_speed_wave_amp_ds' },
-  { key: 'g_gimbal_pitch_step_low_deg', group: 'pitch', label: 'mode=3 方波低位角 (deg)', type: 'f32', min: -27, max: 0, step: 0.5, symbol: 'g_gimbal_pitch_step_low_deg' },
-  { key: 'g_gimbal_pitch_step_high_deg', group: 'pitch', label: 'mode=3 方波高位角 (deg)', type: 'f32', min: -10, max: 21.5, step: 0.5, symbol: 'g_gimbal_pitch_step_high_deg' },
-  { key: 'pitch_native_kd', group: 'pitch', label: 'NativeKd (达妙原生阻尼)', type: 'f32', min: 0, max: 4.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.NativeKd },
-  { key: 'pitch_spd_ki', group: 'pitch', label: 'speed_PID.Ki', type: 'f32', min: 0, max: 0.5, step: 0.005, ptr: 'pitch_small_dm_motor', offset: DM_OFF.speed_PID_Ki },
-  { key: 'pitch_spd_ilim', group: 'pitch', label: 'speed_PID.IntegralLimit (Nm)', type: 'f32', min: 0, max: 3.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.speed_PID_IntegralLimit },
-  { key: 'pitch_spd_lpf', group: 'pitch', label: 'SpeedFeedbackLPFAlpha', type: 'f32', min: 0.05, max: 1.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.SpeedFeedbackLPFAlpha },
-  { key: 'pitch_ang_kp', group: 'pitch', label: 'angle_PID.Kp', type: 'f32', min: 0, max: 30.0, step: 0.2, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_Kp },
-  { key: 'pitch_ang_ki', group: 'pitch', label: 'angle_PID.Ki', type: 'f32', min: 0, max: 5.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_Ki },
-  { key: 'pitch_ang_ilim', group: 'pitch', label: 'angle_PID.IntegralLimit (deg/s)', type: 'f32', min: 0, max: 30.0, step: 0.5, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_IntegralLimit },
-  { key: 'pitch_ang_deadband', group: 'pitch', label: 'angle_PID.DeadBand (deg)', type: 'f32', min: 0, max: 2.0, step: 0.01, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_DeadBand },
-  { key: 'pitch_max_torque', group: 'pitch', label: 'MaxTorqueLimit (Nm)', type: 'f32', min: 0.5, max: 6.0, step: 0.1, ptr: 'pitch_small_dm_motor', offset: DM_OFF.MaxTorqueLimit },
-  { key: 'gimbal_pitch_vel_ff_gain', group: 'pitch', label: '速度前馈增益 vel_ff_gain', type: 'f32', min: 0, max: 1.5, step: 0.05, symbol: 'gimbal_pitch_vel_ff_gain' },
+  // Small Pitch (deduplicated; yaw interlock can still write lock/target via /api/write)
+  { key: 'g_gimbal_pitch_lock_enable', group: 'pitch_ctrl', axes: ['pitch'], label: '小Pitch 闭环使能', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_pitch_lock_enable' },
+  { key: 'g_gimbal_pitch_test_mode', group: 'pitch_ctrl', axes: ['pitch'], label: '测试模式 (0正常/1重力Kd/2速度方波/3角度波)', type: 'u8', min: 0, max: 3, step: 1, symbol: 'g_gimbal_pitch_test_mode' },
+  { key: 'g_gimbal_pitch_target_deg', group: 'pitch_ctrl', axes: ['pitch'], label: '目标角 (deg, 0=水平, 负=抬头)', type: 'f32', min: -27.0, max: 21.5, step: 0.5, symbol: 'g_gimbal_pitch_target_deg' },
+  { key: 'g_gimbal_pitch_speed_test_enable', group: 'pitch_ctrl', axes: ['pitch'], label: '手动速度模式开关', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_pitch_speed_test_enable' },
+  { key: 'g_gimbal_pitch_target_speed_deg_s', group: 'pitch_ctrl', axes: ['pitch'], label: '手动速度目标 (deg/s)', type: 'f32', min: -120, max: 120, step: 5, symbol: 'g_gimbal_pitch_target_speed_deg_s' },
+  { key: 'g_gimbal_pitch_speed_wave_amp_ds', group: 'pitch_ctrl', axes: ['pitch'], label: 'mode=2 方波幅值 (deg/s)', type: 'f32', min: 5, max: 120, step: 5, symbol: 'g_gimbal_pitch_speed_wave_amp_ds' },
+  { key: 'g_gimbal_pitch_step_low_deg', group: 'pitch_ctrl', axes: ['pitch'], label: 'mode=3 方波低位角 (deg)', type: 'f32', min: -27, max: 0, step: 0.5, symbol: 'g_gimbal_pitch_step_low_deg' },
+  { key: 'g_gimbal_pitch_step_high_deg', group: 'pitch_ctrl', axes: ['pitch'], label: 'mode=3 方波高位角 (deg)', type: 'f32', min: -10, max: 21.5, step: 0.5, symbol: 'g_gimbal_pitch_step_high_deg' },
+
+  { key: 'pitch_native_kd', group: 'pitch_speed', axes: ['pitch'], label: 'NativeKd (达妙原生阻尼)', type: 'f32', min: 0, max: 4.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.NativeKd },
+  { key: 'pitch_spd_ki', group: 'pitch_speed', axes: ['pitch'], label: 'speed_PID.Ki', type: 'f32', min: 0, max: 0.5, step: 0.005, ptr: 'pitch_small_dm_motor', offset: DM_OFF.speed_PID_Ki },
+  { key: 'pitch_spd_ilim', group: 'pitch_speed', axes: ['pitch'], label: 'speed_PID.IntegralLimit (Nm)', type: 'f32', min: 0, max: 3.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.speed_PID_IntegralLimit },
+  { key: 'pitch_spd_lpf', group: 'pitch_speed', axes: ['pitch'], label: 'SpeedFeedbackLPFAlpha', type: 'f32', min: 0.05, max: 1.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.SpeedFeedbackLPFAlpha },
+  { key: 'pitch_max_torque', group: 'pitch_speed', axes: ['pitch'], label: 'MaxTorqueLimit (Nm)', type: 'f32', min: 0.5, max: 6.0, step: 0.1, ptr: 'pitch_small_dm_motor', offset: DM_OFF.MaxTorqueLimit },
+
+  { key: 'pitch_ang_kp', group: 'pitch_angle', axes: ['pitch'], label: 'angle_PID.Kp', type: 'f32', min: 0, max: 30.0, step: 0.2, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_Kp },
+  { key: 'pitch_ang_ki', group: 'pitch_angle', axes: ['pitch'], label: 'angle_PID.Ki', type: 'f32', min: 0, max: 5.0, step: 0.05, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_Ki },
+  { key: 'pitch_ang_ilim', group: 'pitch_angle', axes: ['pitch'], label: 'angle_PID.IntegralLimit (deg/s)', type: 'f32', min: 0, max: 30.0, step: 0.5, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_IntegralLimit },
+  { key: 'pitch_ang_deadband', group: 'pitch_angle', axes: ['pitch'], label: 'angle_PID.DeadBand (deg)', type: 'f32', min: 0, max: 2.0, step: 0.01, ptr: 'pitch_small_dm_motor', offset: DM_OFF.angle_PID_DeadBand },
+
+  { key: 'g_gimbal_pitch_gravity_ff', group: 'pitch_ff', axes: ['pitch'], label: '重力前馈 K_g (Nm)', type: 'f32', min: -3.0, max: 3.0, step: 0.02, symbol: 'g_gimbal_pitch_gravity_ff' },
+  { key: 'gimbal_pitch_vel_ff_gain', group: 'pitch_ff', axes: ['pitch'], label: '速度前馈增益 vel_ff_gain', type: 'f32', min: 0, max: 1.5, step: 0.05, symbol: 'gimbal_pitch_vel_ff_gain' },
 ];
 
 const PARAM_BY_KEY = new Map(PARAM_DEFS.map(p => [p.key, p]));
 
-const REQUIRED_SYMBOLS = [
-  'g_gimbal_yaw_dbg',
-  'yaw_dm_motor',
+const SHARED_SYMBOLS = [
   'g_gimbal_dm_bench_enable',
   'g_gimbal_dm_clear_err',
+  'g_dr16_ctrl_state',
+  'g_dr16_vision_tracking',
+  'vision_rx_count',
+];
+
+const YAW_SYMBOLS = [
+  'g_gimbal_yaw_dbg',
+  'yaw_dm_motor',
   'g_gimbal_big_pitch_deploy_enable',
   'g_gimbal_big_pitch_deploy_pos',
   'g_gimbal_big_pitch_ramp_rate',
   'g_gimbal_big_pitch_fold_rate',
   'g_gimbal_big_pitch_hold_torque',
-  'g_gimbal_pitch_lock_enable',
-  'g_gimbal_pitch_target_deg',
   'g_gimbal_yaw_lock_enable',
   'g_gimbal_yaw_test_mode',
   'g_gimbal_yaw_target_deg',
@@ -136,14 +143,16 @@ const REQUIRED_SYMBOLS = [
   'g_gimbal_yaw_fric_vel_th_ds',
   'g_gimbal_yaw_ff_torque_nm',
   'g_gimbal_yaw_settle_bleed_en',
-  'g_dr16_ctrl_state',
-  'g_dr16_vision_tracking',
-  'vision_rx_count',
   'g_gimbal_big_pitch_dbg',
   'g_dr16_yaw_boot_enc_rad',
+];
+
+const PITCH_SYMBOLS = [
   'g_gimbal_pitch_dbg',
   'pitch_small_dm_motor',
+  'g_gimbal_pitch_lock_enable',
   'g_gimbal_pitch_test_mode',
+  'g_gimbal_pitch_target_deg',
   'g_gimbal_pitch_gravity_ff',
   'g_gimbal_pitch_target_speed_deg_s',
   'g_gimbal_pitch_speed_test_enable',
@@ -152,6 +161,8 @@ const REQUIRED_SYMBOLS = [
   'g_gimbal_pitch_step_high_deg',
   'gimbal_pitch_vel_ff_gain',
 ];
+
+const REQUIRED_SYMBOLS = [...SHARED_SYMBOLS, ...YAW_SYMBOLS, ...PITCH_SYMBOLS];
 
 // -------------------- Pure JS ELF32 Symbol Parser --------------------
 function parseElf32Symbols(filePath) {
@@ -391,6 +402,7 @@ function isValidRamPtr(addr) {
 
 // -------------------- Application State --------------------
 const ocd = new OpenOcdClient();
+// Set of { res, axis } where axis is 'yaw' | 'pitch' | 'portal' | 'both'
 const sseClients = new Set();
 const logs = [];
 
@@ -407,6 +419,8 @@ const state = {
   yawMotorPtr: 0,
   pitchSmallMotorPtr: 0,
   sampleRateHz: 0,
+  yawSampleRateHz: 0,
+  pitchSampleRateHz: 0,
   targetMs: 12,
   openocdProc: null,
   openocdRunning: false,
@@ -417,6 +431,11 @@ const state = {
     motorTempMos: 0,
     motorTempRotor: 0,
     motorRxCount: 0,
+    pitchMotorState: 0,
+    pitchMotorLastErr: 0,
+    pitchMotorTempMos: 0,
+    pitchMotorTempRotor: 0,
+    pitchMotorRxCount: 0,
     dr16State: 0,
     visionTracking: 0,
     visionRxCount: 0,
@@ -434,6 +453,11 @@ const mockParams = {
   g_gimbal_yaw_target_deg: 0,
   g_gimbal_yaw_target_speed_deg_s: 0,
   g_gimbal_dm_clear_err: 0,
+  g_gimbal_big_pitch_deploy_enable: 0,
+  g_gimbal_big_pitch_deploy_pos: 1.0,
+  g_gimbal_big_pitch_ramp_rate: 1.0,
+  g_gimbal_big_pitch_fold_rate: 1.0,
+  g_gimbal_big_pitch_hold_torque: 0.5,
   yaw_native_kd: 2.5,
   yaw_spd_ki: 0.03,
   yaw_spd_ilim: 0.65,
@@ -451,7 +475,54 @@ const mockParams = {
   g_gimbal_yaw_fric_vel_th_ds: 8.0,
   g_gimbal_yaw_viscous_ff: 0.0,
   g_gimbal_yaw_ff_torque_nm: 0.0,
+  // 小Pitch mock 默认值
+  g_gimbal_pitch_lock_enable: 0,
+  g_gimbal_pitch_test_mode: 0,
+  g_gimbal_pitch_target_deg: 0.0,
+  g_gimbal_pitch_gravity_ff: 0.0,
+  g_gimbal_pitch_target_speed_deg_s: 0.0,
+  g_gimbal_pitch_speed_test_enable: 0,
+  g_gimbal_pitch_speed_wave_amp_ds: 30.0,
+  g_gimbal_pitch_step_low_deg: -10.0,
+  g_gimbal_pitch_step_high_deg: 0.0,
+  pitch_native_kd: 1.8,
+  pitch_spd_ki: 0.03,
+  pitch_spd_ilim: 0.65,
+  pitch_spd_lpf: 0.45,
+  pitch_ang_kp: 12.0,
+  pitch_ang_ki: 0.3,
+  pitch_ang_ilim: 20.0,
+  pitch_ang_deadband: 0.01,
+  pitch_max_torque: 2.5,
+  gimbal_pitch_vel_ff_gain: 1.0,
 };
+
+function normalizeAxis(raw) {
+  if (raw === 'yaw' || raw === 'pitch' || raw === 'portal' || raw === 'both') return raw;
+  return 'both';
+}
+
+function getClientCounts() {
+  let yaw = 0, pitch = 0, portal = 0, both = 0;
+  for (const c of sseClients) {
+    if (c.axis === 'yaw') yaw++;
+    else if (c.axis === 'pitch') pitch++;
+    else if (c.axis === 'portal') portal++;
+    else both++;
+  }
+  return { yaw, pitch, portal, both };
+}
+
+function getActiveAxes() {
+  let needYaw = false;
+  let needPitch = false;
+  for (const c of sseClients) {
+    if (c.axis === 'yaw') needYaw = true;
+    else if (c.axis === 'pitch') needPitch = true;
+    else if (c.axis === 'both') { needYaw = true; needPitch = true; }
+  }
+  return { needYaw, needPitch };
+}
 
 function addLog(msg) {
   const line = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${msg}`;
@@ -460,11 +531,12 @@ function addLog(msg) {
   broadcastSSE('log', { line });
 }
 
-function broadcastSSE(event, payload) {
+function broadcastSSE(event, payload, targetAxis = null) {
   if (sseClients.size === 0) return;
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const res of sseClients) {
-    try { res.write(data); } catch { sseClients.delete(res); }
+  for (const client of sseClients) {
+    if (targetAxis && client.axis !== targetAxis && client.axis !== 'both') continue;
+    try { client.res.write(data); } catch { sseClients.delete(client); }
   }
 }
 
@@ -542,40 +614,49 @@ function resolveParamAddress(def) {
   return 0;
 }
 
-async function readAllParamsAndStatus() {
+async function readAllParamsAndStatus(opts = null) {
+  const active = opts || getActiveAxes();
+  const needYaw = Boolean(active.needYaw);
+  const needPitch = Boolean(active.needPitch);
+
   if (state.mockMode) {
     state.params = { ...mockParams };
+    const rx = Math.floor(Date.now() / 10) % 100000;
     state.status = {
       motorState: 1,
       motorLastErr: 0,
       motorTempMos: 34,
       motorTempRotor: 36,
-      motorRxCount: Math.floor(Date.now() / 10) % 100000,
+      motorRxCount: rx,
+      pitchMotorState: mockParams.g_gimbal_pitch_lock_enable ? 1 : 0,
+      pitchMotorLastErr: 0,
+      pitchMotorTempMos: 32,
+      pitchMotorTempRotor: 33,
+      pitchMotorRxCount: rx,
       dr16State: 0,
       visionTracking: 0,
       visionRxCount: 0,
-      bigPitchPosRad: 0,
-      bigPitchDeployActive: 0,
+      bigPitchPosRad: mockParams.g_gimbal_big_pitch_deploy_enable ? mockParams.g_gimbal_big_pitch_deploy_pos : 0,
+      bigPitchDeployActive: mockParams.g_gimbal_big_pitch_deploy_enable ? 1 : 0,
       yawBootEncRad: 0,
     };
     return;
   }
   if (!ocd.connected) return;
+  if (!needYaw && !needPitch) return;
 
-  // 1. Dereference yaw_dm_motor pointer
-  if (state.symbols.yaw_dm_motor) {
+  // 1. Dereference active motor pointers only
+  if (needYaw && state.symbols.yaw_dm_motor) {
     const [ptr] = await ocd.readMemory(state.symbols.yaw_dm_motor.addr, 32, 1);
     state.yawMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
   }
-
-  // 1b. Dereference pitch_small_dm_motor pointer
-  if (state.symbols.pitch_small_dm_motor) {
+  if (needPitch && state.symbols.pitch_small_dm_motor) {
     const [ptr] = await ocd.readMemory(state.symbols.pitch_small_dm_motor.addr, 32, 1);
     state.pitchSmallMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
   }
 
-  // 2. Read motor Data telemetry if pointer valid
-  if (isValidRamPtr(state.yawMotorPtr)) {
+  // 2. Read motor Data telemetry for active axes only
+  if (needYaw && isValidRamPtr(state.yawMotorPtr)) {
     const words = await ocd.readMemory(state.yawMotorPtr + 32, 32, 10);
     const w0 = words[0]; // offset 32..35: Initlized, Motor_ID, State, LastErrorState
     state.status.motorState = (w0 >>> 16) & 0xff;
@@ -584,8 +665,17 @@ async function readAllParamsAndStatus() {
     state.status.motorTempRotor = u32ToF32(words[7]); // +60
     state.status.motorRxCount = words[9];             // +68
   }
+  if (needPitch && isValidRamPtr(state.pitchSmallMotorPtr)) {
+    const words = await ocd.readMemory(state.pitchSmallMotorPtr + 32, 32, 10);
+    const w0 = words[0];
+    state.status.pitchMotorState = (w0 >>> 16) & 0xff;
+    state.status.pitchMotorLastErr = (w0 >>> 24) & 0xff;
+    state.status.pitchMotorTempMos = u32ToF32(words[6]);
+    state.status.pitchMotorTempRotor = u32ToF32(words[7]);
+    state.status.pitchMotorRxCount = words[9];
+  }
 
-  // 3. Read DR16 & vision status
+  // 3. Read shared DR16 & vision status
   if (state.symbols.g_dr16_ctrl_state) {
     const [v] = await ocd.readMemory(state.symbols.g_dr16_ctrl_state.addr, 8, 1);
     state.status.dr16State = v;
@@ -599,27 +689,29 @@ async function readAllParamsAndStatus() {
     state.status.visionRxCount = v;
   }
 
-  // 3b. Read g_gimbal_big_pitch_dbg: motor_pos_rad (offset 0, f32) + deploy_active (offset 28, u8)
-  // struct layout: motor_pos_rad[0] vel[4] torque[8] cmd_pos[12] cmd_kp[16] cmd_kd[20] cmd_torque[24] deploy_active[28] holding_stop[29]
-  if (state.symbols.g_gimbal_big_pitch_dbg) {
-    const base = state.symbols.g_gimbal_big_pitch_dbg.addr;
-    const [posW] = await ocd.readMemory(base, 32, 1);
-    const posVal = u32ToF32(posW);
-    if (Number.isFinite(posVal)) state.status.bigPitchPosRad = posVal;
-    const [flags] = await ocd.readMemory(base + 28, 8, 1);
-    state.status.bigPitchDeployActive = flags & 0x01;
+  // 3b. Yaw-only Big Pitch & boot encoder reads
+  if (needYaw) {
+    // struct layout: motor_pos_rad[0] vel[4] torque[8] cmd_pos[12] cmd_kp[16] cmd_kd[20] cmd_torque[24] deploy_active[28] holding_stop[29]
+    if (state.symbols.g_gimbal_big_pitch_dbg) {
+      const base = state.symbols.g_gimbal_big_pitch_dbg.addr;
+      const [posW] = await ocd.readMemory(base, 32, 1);
+      const posVal = u32ToF32(posW);
+      if (Number.isFinite(posVal)) state.status.bigPitchPosRad = posVal;
+      const [flags] = await ocd.readMemory(base + 28, 8, 1);
+      state.status.bigPitchDeployActive = flags & 0x01;
+    }
+    if (state.symbols.g_dr16_yaw_boot_enc_rad) {
+      const [w] = await ocd.readMemory(state.symbols.g_dr16_yaw_boot_enc_rad.addr, 32, 1);
+      const v = u32ToF32(w);
+      state.status.yawBootEncRad = Number.isFinite(v) ? v : null;
+    }
   }
 
-  // 3c. Read g_dr16_yaw_boot_enc_rad (f32, 上电初始 Yaw 编码器角，台架折叠归中基准)
-  if (state.symbols.g_dr16_yaw_boot_enc_rad) {
-    const [w] = await ocd.readMemory(state.symbols.g_dr16_yaw_boot_enc_rad.addr, 32, 1);
-    const v = u32ToF32(w);
-    state.status.yawBootEncRad = Number.isFinite(v) ? v : null;
-  }
-
-  // 4. Read tunable parameters
+  // 4. Read tunable parameters for active axes only
   const nextParams = { ...state.params };
   for (const def of PARAM_DEFS) {
+    const wanted = (needYaw && def.axes.includes('yaw')) || (needPitch && def.axes.includes('pitch'));
+    if (!wanted) continue;
     const addr = resolveParamAddress(def);
     if (!addr) continue;
     if (def.type === 'u8') {
@@ -754,24 +846,43 @@ const PITCH_DBG_SIZE_WORDS = 19;
 
 async function readPitchDebugSample() {
   if (state.mockMode) {
-    const t = Date.now() * 0.001;
-    const target = -5 * Math.sin(2 * Math.PI * 0.5 * t);
-    const measure = -5 * Math.sin(2 * Math.PI * 0.5 * (t - 0.1));
-    const velRef = -5 * 2 * Math.PI * 0.5 * Math.cos(2 * Math.PI * 0.5 * t);
+    const nowMs = Date.now();
+    const t = nowMs * 0.001;
+    const mode = mockParams.g_gimbal_pitch_test_mode;
+    let target = mockParams.g_gimbal_pitch_target_deg;
+    let velRef = 0;
+    if (mode === 3) {
+      target = (Math.sin(2 * Math.PI * 0.4 * t) >= 0)
+        ? mockParams.g_gimbal_pitch_step_high_deg
+        : mockParams.g_gimbal_pitch_step_low_deg;
+    } else if (mode === 2) {
+      velRef = (Math.sin(2 * Math.PI * 0.4 * t) >= 0 ? 1 : -1) * mockParams.g_gimbal_pitch_speed_wave_amp_ds;
+    } else if (mockParams.g_gimbal_pitch_speed_test_enable) {
+      velRef = mockParams.g_gimbal_pitch_target_speed_deg_s;
+    } else {
+      target = -5 * Math.sin(2 * Math.PI * 0.5 * t) + mockParams.g_gimbal_pitch_target_deg;
+      velRef = -5 * 2 * Math.PI * 0.5 * Math.cos(2 * Math.PI * 0.5 * t);
+    }
+    const measure = mode === 3
+      ? target * 0.92
+      : -5 * Math.sin(2 * Math.PI * 0.5 * (t - 0.08)) + mockParams.g_gimbal_pitch_target_deg;
     const gyro = velRef * 0.95 + (Math.random() - 0.5) * 1.0;
     return {
+      t: nowMs,
       p_target_deg: target, p_measure_deg: measure, p_err_deg: target - measure,
       p_gyro_deg_s: gyro, p_speed_ref_deg_s: velRef, p_speed_filt_deg_s: gyro,
       p_speed_err_deg_s: velRef - gyro,
-      p_grav_ff_nm: 0.3 * Math.cos(measure * Math.PI / 180),
+      p_grav_ff_nm: mockParams.g_gimbal_pitch_gravity_ff * Math.cos(measure * Math.PI / 180),
       p_cmd_torque_nm: 0.2 * Math.sin(t), p_speed_pid_nm: 0.1 * Math.sin(t),
-      p_vel_ff_deg_s: velRef * 0.8, p_lock_active: 1, p_imu_fresh: 1,
+      p_vel_ff_deg_s: velRef * mockParams.gimbal_pitch_vel_ff_gain,
+      p_lock_active: mockParams.g_gimbal_pitch_lock_enable, p_imu_fresh: 1,
     };
   }
   if (!ocd.connected || !state.symbols.g_gimbal_pitch_dbg) return null;
   const w = await ocd.readMemory(state.symbols.g_gimbal_pitch_dbg.addr, 32, PITCH_DBG_SIZE_WORDS);
   const flags = w[18];
   return {
+    t:                  Date.now(),
     p_target_deg:       u32ToF32(w[0]),
     p_measure_deg:      u32ToF32(w[1]),
     p_err_deg:          u32ToF32(w[2]),
@@ -857,8 +968,38 @@ function stopLocalOpenOcd() {
   broadcastState();
 }
 
-function getPublicState() {
+function getMissingSymbolsForAxis(axis) {
+  if (axis === 'yaw') {
+    const set = new Set([...SHARED_SYMBOLS, ...YAW_SYMBOLS]);
+    return state.missingSymbols.filter(s => set.has(s));
+  }
+  if (axis === 'pitch') {
+    const set = new Set([...SHARED_SYMBOLS, ...PITCH_SYMBOLS]);
+    return state.missingSymbols.filter(s => set.has(s));
+  }
+  return state.missingSymbols;
+}
+
+function getPublicState(axis = null) {
+  const norm = axis ? normalizeAxis(axis) : null;
+  let paramDefs = PARAM_DEFS;
+  let params = state.params;
+  let sampleRateHz = state.sampleRateHz;
+
+  if (norm === 'yaw' || norm === 'pitch') {
+    paramDefs = PARAM_DEFS.filter(d => d.axes.includes(norm));
+    params = {};
+    for (const d of paramDefs) {
+      if (state.params[d.key] !== undefined) params[d.key] = state.params[d.key];
+    }
+    sampleRateHz = norm === 'yaw' ? state.yawSampleRateHz : state.pitchSampleRateHz;
+  } else if (norm === 'portal') {
+    paramDefs = [];
+    params = {};
+  }
+
   return {
+    axis: norm || 'both',
     connected: state.mockMode ? true : ocd.connected,
     mockMode: state.mockMode,
     openocdRunning: state.openocdRunning,
@@ -872,49 +1013,73 @@ function getPublicState() {
       mtimeMs: c.mtimeMs,
       size: c.size,
     })),
-    missingSymbols: state.missingSymbols,
+    missingSymbols: getMissingSymbolsForAxis(norm),
+    missingCounts: {
+      total: state.missingSymbols.length,
+      yaw: getMissingSymbolsForAxis('yaw').length,
+      pitch: getMissingSymbolsForAxis('pitch').length,
+    },
     yawMotorPtr: state.yawMotorPtr ? ('0x' + state.yawMotorPtr.toString(16)) : '0x0',
     pitchSmallMotorPtr: state.pitchSmallMotorPtr ? ('0x' + state.pitchSmallMotorPtr.toString(16)) : '0x0',
-    sampleRateHz: state.sampleRateHz,
+    sampleRateHz,
+    yawSampleRateHz: state.yawSampleRateHz,
+    pitchSampleRateHz: state.pitchSampleRateHz,
+    activeAxes: getActiveAxes(),
+    clientCounts: getClientCounts(),
     targetMs: state.targetMs,
-    params: state.params,
+    params,
     status: state.status,
-    paramDefs: PARAM_DEFS,
+    paramDefs,
   };
 }
 
 function broadcastState() {
-  broadcastSSE('state', getPublicState());
+  if (sseClients.size === 0) return;
+  for (const client of sseClients) {
+    const payload = getPublicState(client.axis);
+    const data = `event: state\ndata: ${JSON.stringify(payload)}\n\n`;
+    try { client.res.write(data); } catch { sseClients.delete(client); }
+  }
 }
 
 // -------------------- Polling Loop --------------------
-let sampleCountWindow = 0;
+let yawSampleCount = 0;
+let pitchSampleCount = 0;
 let lastRateTs = Date.now();
 let tickIndex = 0;
 
 async function pollLoop() {
   while (true) {
     const t0 = Date.now();
+    const { needYaw, needPitch } = getActiveAxes();
     try {
-      if (state.mockMode || ocd.connected) {
-        const sample = await readYawDebugSample();
-        const pitchSample = await readPitchDebugSample();
-        if (sample) {
-          if (pitchSample) Object.assign(sample, pitchSample);
-          broadcastSSE('sample', sample);
-          sampleCountWindow++;
+      if ((state.mockMode || ocd.connected) && (needYaw || needPitch)) {
+        if (needYaw) {
+          const yawSample = await readYawDebugSample();
+          if (yawSample) {
+            broadcastSSE('sample', yawSample, 'yaw');
+            yawSampleCount++;
+          }
+        }
+        if (needPitch) {
+          const pitchSample = await readPitchDebugSample();
+          if (pitchSample) {
+            broadcastSSE('sample', pitchSample, 'pitch');
+            pitchSampleCount++;
+          }
         }
         tickIndex++;
         if (tickIndex % 15 === 1) {
           checkElfReload();
-          await readAllParamsAndStatus();
+          await readAllParamsAndStatus({ needYaw, needPitch });
           broadcastState();
         }
-      } else if (tickIndex % 20 === 0) {
-        checkElfReload();
-        tickIndex++;
       } else {
         tickIndex++;
+        if (tickIndex % 20 === 0) {
+          checkElfReload();
+          broadcastState();
+        }
       }
     } catch (err) {
       addLog(`轮询异常: ${err.message}`);
@@ -925,12 +1090,17 @@ async function pollLoop() {
 
     const now = Date.now();
     if (now - lastRateTs >= 1000) {
-      state.sampleRateHz = Math.round((sampleCountWindow * 1000) / (now - lastRateTs));
-      sampleCountWindow = 0;
+      const dt = now - lastRateTs;
+      state.yawSampleRateHz = Math.round((yawSampleCount * 1000) / dt);
+      state.pitchSampleRateHz = Math.round((pitchSampleCount * 1000) / dt);
+      state.sampleRateHz = Math.max(state.yawSampleRateHz, state.pitchSampleRateHz);
+      yawSampleCount = 0;
+      pitchSampleCount = 0;
       lastRateTs = now;
     }
     const elapsed = Date.now() - t0;
-    const targetMs = state.targetMs || (state.mockMode ? 20 : 12);
+    const idle = (!needYaw && !needPitch) || (!state.mockMode && !ocd.connected);
+    const targetMs = idle ? 100 : (state.targetMs || (state.mockMode ? 20 : 12));
     await new Promise(r => setTimeout(r, Math.max(2, targetMs - elapsed)));
   }
 }
@@ -952,42 +1122,68 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function serveHtml(res, fileName) {
+  const html = fs.readFileSync(path.join(__dirname, fileName));
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      const html = fs.readFileSync(path.join(__dirname, 'index.html'));
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(html);
+      serveHtml(res, 'index.html');
+      return;
+    }
+    if (req.method === 'GET' && (url.pathname === '/yaw' || url.pathname === '/yaw.html')) {
+      serveHtml(res, 'yaw.html');
+      return;
+    }
+    if (req.method === 'GET' && (url.pathname === '/pitch' || url.pathname === '/pitch.html')) {
+      serveHtml(res, 'pitch.html');
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/state') {
-      sendJson(res, 200, { ...getPublicState(), logs });
+      const axis = url.searchParams.get('axis');
+      sendJson(res, 200, { ...getPublicState(axis), logs });
       return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stream') {
+      const axis = normalizeAxis(url.searchParams.get('axis'));
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         'Connection': 'keep-alive',
       });
-      res.write(`event: state\ndata: ${JSON.stringify(getPublicState())}\n\n`);
-      sseClients.add(res);
-      req.on('close', () => sseClients.delete(res));
+      const client = { res, axis };
+      sseClients.add(client);
+      if (axis !== 'portal') tickIndex = 0;
+      res.write(`event: state\ndata: ${JSON.stringify(getPublicState(axis))}\n\n`);
+      broadcastState();
+      req.on('close', () => {
+        sseClients.delete(client);
+        broadcastState();
+      });
       return;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/connect') {
       const body = await readJsonBody(req);
+      const axis = body.axis ? normalizeAxis(body.axis) : null;
+      const readOpts = (axis === 'yaw')
+        ? { needYaw: true, needPitch: getActiveAxes().needPitch }
+        : (axis === 'pitch')
+          ? { needYaw: getActiveAxes().needYaw, needPitch: true }
+          : getActiveAxes();
       state.mockMode = Boolean(body.mockMode);
       if (state.mockMode) {
         ocd.disconnect();
         addLog('已切换到演示模式 (Mock)。');
-        await readAllParamsAndStatus();
+        await readAllParamsAndStatus(readOpts);
         broadcastState();
-        sendJson(res, 200, { ok: true, state: getPublicState() });
+        sendJson(res, 200, { ok: true, state: getPublicState(axis) });
         return;
       }
       const host = body.host || DEFAULT_TCL_HOST;
@@ -997,9 +1193,9 @@ const server = http.createServer(async (req, res) => {
       if (body.elfPath) loadElf(body.elfPath);
       await ocd.connect(host, port);
       addLog(`已连接 OpenOCD TCL RPC (${host}:${port})`);
-      await readAllParamsAndStatus();
+      await readAllParamsAndStatus(readOpts);
       broadcastState();
-      sendJson(res, 200, { ok: true, state: getPublicState() });
+      sendJson(res, 200, { ok: true, state: getPublicState(axis) });
       return;
     }
 
@@ -1045,19 +1241,31 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/estop') {
       await writeParam('g_gimbal_yaw_target_speed_deg_s', 0).catch(() => {});
+      await writeParam('g_gimbal_pitch_target_speed_deg_s', 0).catch(() => {});
+      await writeParam('g_gimbal_pitch_speed_test_enable', 0).catch(() => {});
       await writeParam('g_gimbal_yaw_lock_enable', 0).catch(() => {});
+      await writeParam('g_gimbal_pitch_lock_enable', 0).catch(() => {});
+      await writeParam('g_gimbal_big_pitch_deploy_enable', 0).catch(() => {});
       await writeParam('g_gimbal_dm_bench_enable', 0).catch(() => {});
       await writeParam('g_gimbal_yaw_test_mode', 0).catch(() => {});
-      addLog('!!! 已触发上位机急停：Bench=0, YawLock=0, TestMode=0, TargetSpeed=0');
+      await writeParam('g_gimbal_pitch_test_mode', 0).catch(() => {});
+      addLog('!!! 已触发上位机急停：Bench=0, YawLock=0, PitchLock=0, Deploy=0, TestMode=0, TargetSpeed=0');
       broadcastState();
       sendJson(res, 200, { ok: true });
       return;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/refresh') {
-      await readAllParamsAndStatus();
+      const body = await readJsonBody(req).catch(() => ({}));
+      const axis = body.axis ? normalizeAxis(body.axis) : null;
+      const readOpts = (axis === 'yaw')
+        ? { needYaw: true, needPitch: false }
+        : (axis === 'pitch')
+          ? { needYaw: false, needPitch: true }
+          : getActiveAxes();
+      await readAllParamsAndStatus(readOpts);
       broadcastState();
-      sendJson(res, 200, { ok: true, state: getPublicState() });
+      sendJson(res, 200, { ok: true, state: getPublicState(axis) });
       return;
     }
 
@@ -1080,8 +1288,10 @@ const server = http.createServer(async (req, res) => {
 
 loadElf();
 server.listen(HTTP_PORT, '127.0.0.1', () => {
-  console.log(`Yaw Tuner running at http://127.0.0.1:${HTTP_PORT}`);
-  addLog(`服务已启动: http://127.0.0.1:${HTTP_PORT}`);
+  console.log(`Gimbal Tuner portal: http://127.0.0.1:${HTTP_PORT}/`);
+  console.log(`  Yaw Tuner:         http://127.0.0.1:${HTTP_PORT}/yaw`);
+  console.log(`  Small Pitch Tuner: http://127.0.0.1:${HTTP_PORT}/pitch`);
+  addLog(`服务已启动: http://127.0.0.1:${HTTP_PORT}/ (Yaw: /yaw, Pitch: /pitch)`);
   pollLoop();
 });
 

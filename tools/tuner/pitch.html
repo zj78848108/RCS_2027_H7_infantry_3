@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小 Pitch 轴 OpenOCD 实时调参示波器</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f141c'/%3E%3Cpath d='M3 16h5l3-8 5 16 4-11 3 3h6' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0f141c;
+    --panel: #171f2b;
+    --panel2: #1e2938;
+    --border: #2a374b;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #22c55e;
+    --blue: #38bdf8;
+    --red: #ef4444;
+    --amber: #f59e0b;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 15px; color: var(--accent); margin-right: 2px; }
+  .nav-link {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 12px;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg);
+    transition: color .15s, border-color .15s;
+  }
+  .nav-link:hover { color: var(--text); border-color: var(--accent); }
+  .conn-group { display: flex; align-items: center; gap: 6px; }
+  input[type="text"], input[type="number"], select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  button {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  button:hover { background: #29384d; border-color: #465b78; }
+  button.primary { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #166534; }
+  button.danger { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 700; }
+  button.danger:hover { background: #b91c1c; }
+  button.warn { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.active { background: #15803d; border-color: var(--accent); color: #fff; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border-radius: 999px; font-size: 11px;
+    background: var(--bg); border: 1px solid var(--border);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+  .dot.err { background: var(--red); }
+  .main { display: flex; flex: 1; min-height: 0; }
+  .sidebar {
+    width: 390px; min-width: 340px; background: var(--panel);
+    border-right: 1px solid var(--border); display: flex;
+    flex-direction: column; min-height: 0;
+  }
+  .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
+  .tab {
+    padding: 9px 4px; text-align: center; cursor: pointer;
+    color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent;
+  }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: rgba(34,197,94,0.06); }
+  .sidebar-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .card-title { font-size: 12px; font-weight: 700; color: var(--accent); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .quick-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .quick-row:last-child { margin-bottom: 0; }
+  .quick-row button { flex: 1; min-width: 62px; padding: 5px 6px; }
+  .param-row { position: relative; margin-bottom: 10px; }
+  .param-row:last-child { margin-bottom: 0; }
+  .param-label { font-size: 12px; color: var(--text); display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+  .param-label .key { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; }
+  .param-ctrl { display: grid; grid-template-columns: 1fr 28px 28px 72px; gap: 4px; align-items: center; }
+  .param-ctrl input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .param-ctrl input[type="number"] { width: 72px; text-align: right; font-family: Consolas, monospace; }
+  .param-ctrl button { padding: 3px 0; font-size: 14px; font-weight: 700; }
+  .param-row input.pending { border-color: var(--amber) !important; box-shadow: 0 0 4px rgba(245,158,11,0.5); }
+  .param-err-badge {
+    position: absolute; right: 0; top: 0;
+    color: var(--red); font-size: 11px; font-weight: 700;
+    animation: fadeout 2s forwards;
+  }
+  @keyframes fadeout { 0%{opacity:1} 70%{opacity:1} 100%{opacity:0} }
+  .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .scope-toolbar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .channels-bar {
+    display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 12px;
+    background: #131a24; border-bottom: 1px solid var(--border); font-size: 12px;
+  }
+  .ch-item { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
+  .ch-swatch { width: 10px; height: 3px; border-radius: 2px; }
+  .ch-val { font-family: Consolas, monospace; color: var(--muted); min-width: 56px; text-align: right; }
+  .canvas-wrap { flex: 1; position: relative; min-height: 220px; background: #0a0e14; }
+  canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .cursor-stats {
+    background: #0d1520; border-top: 1px solid var(--border);
+    padding: 4px 12px; font-family: Consolas, monospace; font-size: 11px;
+    color: var(--muted); min-height: 22px; white-space: nowrap; overflow: hidden;
+  }
+  .log-bar {
+    height: 100px; background: #0b1017; border-top: 1px solid var(--border);
+    padding: 6px 10px; font-family: Consolas, monospace; font-size: 11px;
+    color: #9fb0c8; overflow-y: auto; line-height: 1.45;
+  }
+  .elf-warn {
+    background: rgba(245,158,11,0.14); border: 1px solid var(--amber);
+    color: #fde68a; padding: 6px 10px; border-radius: 6px; font-size: 12px; display: none;
+  }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+    display: none; align-items: center; justify-content: center; z-index: 99;
+  }
+  .modal {
+    width: 680px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .modal pre {
+    background: #0a0e14; border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; font-family: Consolas, monospace; font-size: 12px; overflow: auto; max-height: 55vh; color: #d8e6f8;
+  }
+  .sep { color: var(--border); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <span class="brand">PITCH TUNER</span>
+    <a class="nav-link" href="/">← 入口</a>
+    <a class="nav-link" href="/yaw">← Yaw</a>
+    <div class="conn-group">
+      <input id="tclHost" type="text" value="127.0.0.1" style="width:92px" title="OpenOCD TCL Host">
+      <input id="tclPort" type="number" value="6666" style="width:62px" title="OpenOCD TCL Port">
+      <select id="swdSpeed" title="SWD 时钟速率">
+        <option value="500">500 kHz</option>
+        <option value="1000" selected>1000 kHz</option>
+        <option value="2000">2000 kHz</option>
+        <option value="4000">4000 kHz</option>
+      </select>
+      <button id="btnStartOcd" title="使用 VisualGDB 自带 OpenOCD 无停机挂载">启动 OpenOCD</button>
+      <button id="btnConnect" class="primary">连接</button>
+      <button id="btnMock" title="无硬件时测试界面与波形">演示模式</button>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill"><span id="dotConn" class="dot"></span><span id="lblConn">未连接</span></span>
+    <span class="pill">Pitch 采样 <b id="lblHz">0</b> Hz</span>
+    <span class="pill">电机 <b id="lblMotor">-</b></span>
+    <span class="pill">Pitch故障 <b id="lblPitchErr" style="color:var(--accent)">无</b></span>
+    <span class="pill">IMU <span id="dotImu" class="dot"></span></span>
+    <span class="pill">DR16 <b id="lblDr16">-</b></span>
+    <span class="pill">视觉 <b id="lblVis">0</b></span>
+    <button id="btnClearErr" class="warn">清错 0xFB</button>
+    <button id="btnEstop" class="danger">急停 E-STOP</button>
+  </div>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="tabs">
+        <div class="tab active" data-tab="pitch_ctrl">0. 控制</div>
+        <div class="tab" data-tab="pitch_speed">1. 速度环</div>
+        <div class="tab" data-tab="pitch_angle">2. 位置环</div>
+        <div class="tab" data-tab="pitch_ff">3. 前馈</div>
+      </div>
+      <div class="sidebar-body">
+        <div id="elfWarn" class="elf-warn"></div>
+        <div class="card">
+          <div class="card-title">
+            <span>ELF 符号文件</span>
+            <button id="btnReloadElf" style="padding:2px 7px">重新扫描</button>
+          </div>
+          <select id="elfSelect" style="width:100%"></select>
+          <div style="margin-top:6px;color:var(--muted);font-size:11px;">
+            pitch_small_dm_motor 指针: <code id="lblPtr">0x0</code>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">小 Pitch 快捷模式与激励</div>
+          <div class="quick-row">
+            <button onclick="setParam('g_gimbal_pitch_test_mode', 0)" id="modeBtn0">0: 正常</button>
+            <button onclick="setParam('g_gimbal_pitch_test_mode', 1)" id="modeBtn1">1: 重力Kd</button>
+            <button onclick="setParam('g_gimbal_pitch_test_mode', 2)" id="modeBtn2">2: 速度方波</button>
+            <button onclick="setParam('g_gimbal_pitch_test_mode', 3)" id="modeBtn3">3: 角度波</button>
+          </div>
+          <div class="quick-row">
+            <button onclick="lockHorizontal()">锁水平 (0°)</button>
+            <button onclick="snapCurrentAngle()">对齐当前角</button>
+            <button onclick="setParam('g_gimbal_pitch_lock_enable', 0)" class="warn">小Pitch 失能</button>
+          </div>
+          <div class="quick-row">
+            <button onclick="stepAngle(-5)">角 -5°</button>
+            <button onclick="stepAngle(5)">角 +5°</button>
+            <button onclick="setParam('g_gimbal_pitch_target_deg', -10)">抬头 -10°</button>
+            <button onclick="setParam('g_gimbal_pitch_target_deg', 10)">低头 +10°</button>
+          </div>
+          <div class="quick-row">
+            <button onclick="setParam('g_gimbal_pitch_target_speed_deg_s', -30)">速 -30</button>
+            <button onclick="setParam('g_gimbal_pitch_target_speed_deg_s', 0)">速 0</button>
+            <button onclick="setParam('g_gimbal_pitch_target_speed_deg_s', 30)">速 +30</button>
+            <button onclick="setParam('g_gimbal_pitch_target_speed_deg_s', 60)">速 +60</button>
+          </div>
+        </div>
+        <div id="paramsContainer" class="card"></div>
+        <div style="display:flex;gap:8px;">
+          <button id="btnRefresh" style="flex:1">刷新 MCU 参数</button>
+          <button id="btnExportCode" class="primary" style="flex:1">导出 C 代码</button>
+        </div>
+      </div>
+    </aside>
+    <section class="content">
+      <div class="scope-toolbar">
+        <button class="preset-btn active" data-preset="pitch_angle">Pitch角度</button>
+        <button class="preset-btn" data-preset="pitch_speed">Pitch速度</button>
+        <button class="preset-btn" data-preset="pitch_torque">Pitch力矩</button>
+        <span class="sep">|</span>
+        <button id="btnPause">暂停</button>
+        <button id="btnClearPlot">清空</button>
+        <select id="timeWindow">
+          <option value="5">窗口 5s</option>
+          <option value="10" selected>窗口 10s</option>
+          <option value="20">窗口 20s</option>
+        </select>
+        <select id="sampleRateSel" title="采样间隔">
+          <option value="8">120 Hz</option>
+          <option value="12" selected>83 Hz</option>
+          <option value="20">50 Hz</option>
+          <option value="33">30 Hz</option>
+        </select>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;">
+          <input type="checkbox" id="chkAutoY" checked> 自动量程
+        </label>
+        <input id="yMin" type="number" value="-15" style="width:58px" disabled>
+        <input id="yMax" type="number" value="15" style="width:58px" disabled>
+        <span class="sep">|</span>
+        <button id="btnCursorC1" title="点击激活后在波形上单击放置游标，可拖拽移动">游标 C1</button>
+        <button id="btnCursorC2">游标 C2</button>
+        <button id="btnClearCursors">清游标</button>
+        <span class="sep">|</span>
+        <button id="btnSnapshot" title="将当前窗口波形保存为叠图">保存快照</button>
+        <button id="btnClearSnap">清快照</button>
+        <div class="spacer"></div>
+        <button id="btnExportCsv">导出 CSV</button>
+      </div>
+      <div id="channelsBar" class="channels-bar"></div>
+      <div class="canvas-wrap">
+        <canvas id="scope"></canvas>
+      </div>
+      <div id="cursorStats" class="cursor-stats"></div>
+      <div id="logBar" class="log-bar"></div>
+    </section>
+  </div>
+
+  <div id="codeModal" class="modal-bg">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b>导出小 Pitch 参数快照（供写回固件代码）</b>
+        <button onclick="document.getElementById('codeModal').style.display='none'">关闭</button>
+      </div>
+      <pre id="codeOut"></pre>
+      <button class="primary" onclick="copyExportCode()">复制到剪贴板</button>
+    </div>
+  </div>
+
+<script>
+const AXIS = 'pitch';
+const CHANNELS = [
+  { key: 'p_target_deg',       label: 'p_target',    color: '#67e8f9', group: 'pitch_angle' },
+  { key: 'p_measure_deg',      label: 'p_measure',   color: '#86efac', group: 'pitch_angle' },
+  { key: 'p_err_deg',          label: 'p_err',       color: '#fcd34d', group: 'pitch_angle' },
+  { key: 'p_speed_ref_deg_s',  label: 'p_spd_ref',   color: '#67e8f9', group: 'pitch_speed' },
+  { key: 'p_speed_filt_deg_s', label: 'p_spd_filt',  color: '#86efac', group: 'pitch_speed' },
+  { key: 'p_speed_err_deg_s',  label: 'p_spd_err',   color: '#fca5a5', group: 'pitch_speed' },
+  { key: 'p_gyro_deg_s',       label: 'p_gyro',      color: '#d8b4fe', group: 'pitch_speed' },
+  { key: 'p_cmd_torque_nm',    label: 'p_torque',    color: '#fca5a5', group: 'pitch_torque' },
+  { key: 'p_speed_pid_nm',     label: 'p_spd_pid',   color: '#67e8f9', group: 'pitch_torque' },
+  { key: 'p_grav_ff_nm',       label: 'p_grav_ff',   color: '#86efac', group: 'pitch_torque' },
+  { key: 'p_vel_ff_deg_s',     label: 'p_vel_ff',    color: '#fcd34d', group: 'pitch_torque' },
+];
+const PRESETS = {
+  pitch_angle:  ['p_target_deg', 'p_measure_deg', 'p_err_deg'],
+  pitch_speed:  ['p_speed_ref_deg_s', 'p_speed_filt_deg_s', 'p_speed_err_deg_s', 'p_cmd_torque_nm'],
+  pitch_torque: ['p_cmd_torque_nm', 'p_speed_pid_nm', 'p_grav_ff_nm', 'p_vel_ff_deg_s'],
+};
+const SNAP_COLORS = ['rgba(245,158,11,0.5)','rgba(168,85,247,0.5)','rgba(6,182,212,0.5)','rgba(16,185,129,0.5)'];
+const DR16_NAMES = ['离线','急停','互锁','保护锁姿','手动折叠','手动展开','视觉自瞄'];
+
+let appState = { connected: false, params: {}, paramDefs: [], status: {}, candidates: [], missingSymbols: [] };
+let activeTab = 'pitch_ctrl';
+let enabledChannels = new Set(PRESETS.pitch_angle);
+let samples = [];
+let snapshots = [];
+let paused = false;
+let lastSample = null;
+let cursors = [null, null];
+let activeCursorMode = null;
+let draggingCursorIdx = null;
+
+const canvas = document.getElementById('scope');
+const ctx = canvas.getContext('2d');
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body !== undefined ? 'POST' : 'GET',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json();
+  if (!r.ok || data.ok === false) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+function appendLog(line) {
+  const el = document.getElementById('logBar');
+  const div = document.createElement('div');
+  div.textContent = line;
+  el.appendChild(div);
+  while (el.children.length > 200) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+async function setParam(key, value) {
+  try {
+    await api('/api/write', { key, value });
+    const numEl = document.getElementById('pnum_' + key);
+    if (numEl) numEl.classList.remove('pending');
+  } catch (e) {
+    appendLog(`写入失败 (${key}): ${e.message}`);
+    showParamError(key);
+  }
+}
+
+function showParamError(key) {
+  const row = document.getElementById('prow_' + key);
+  if (!row) return;
+  const old = row.querySelector('.param-err-badge');
+  if (old) old.remove();
+  const badge = document.createElement('span');
+  badge.className = 'param-err-badge';
+  badge.textContent = '✕ 写入失败';
+  row.appendChild(badge);
+  setTimeout(() => badge.remove(), 2500);
+}
+
+function lockHorizontal() {
+  setParam('g_gimbal_pitch_target_deg', 0);
+  setParam('g_gimbal_pitch_lock_enable', 1);
+}
+
+function snapCurrentAngle() {
+  if (!lastSample || !Number.isFinite(lastSample.p_measure_deg)) return;
+  const clamped = Math.max(-27.0, Math.min(21.5, lastSample.p_measure_deg));
+  setParam('g_gimbal_pitch_target_deg', Number(clamped.toFixed(2)));
+}
+
+function stepAngle(delta) {
+  const base = Number(appState.params.g_gimbal_pitch_target_deg ?? (lastSample ? lastSample.p_measure_deg : 0));
+  const next = Math.max(-27.0, Math.min(21.5, base + delta));
+  setParam('g_gimbal_pitch_target_deg', Number(next.toFixed(2)));
+}
+
+function renderChannelsBar() {
+  const bar = document.getElementById('channelsBar');
+  bar.innerHTML = '';
+  for (const ch of CHANNELS) {
+    const label = document.createElement('label');
+    label.className = 'ch-item';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = enabledChannels.has(ch.key);
+    chk.onchange = () => { if (chk.checked) enabledChannels.add(ch.key); else enabledChannels.delete(ch.key); };
+    const sw = document.createElement('span');
+    sw.className = 'ch-swatch'; sw.style.background = ch.color;
+    const nm = document.createElement('span'); nm.textContent = ch.label;
+    const val = document.createElement('span');
+    val.className = 'ch-val'; val.id = 'chv_' + ch.key; val.textContent = '-';
+    label.append(chk, sw, nm, val);
+    bar.appendChild(label);
+  }
+}
+
+function renderParams() {
+  const container = document.getElementById('paramsContainer');
+  const allDefs = appState.paramDefs || [];
+  const defs = activeTab === 'pitch_ctrl'
+    ? allDefs.filter(d => d.group === 'bench' || d.group === 'pitch_ctrl')
+    : allDefs.filter(d => d.group === activeTab);
+  container.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'card-title';
+  title.textContent = {
+    pitch_ctrl: '台架开关与小 Pitch 控制',
+    pitch_speed: '第 1 步：速度内环参数',
+    pitch_angle: '第 2 步：位置外环参数',
+    pitch_ff: '第 3 步：前馈补偿参数',
+  }[activeTab] || '参数';
+  container.appendChild(title);
+  for (const d of defs) {
+    const cur = appState.params[d.key];
+    const val = cur !== undefined ? cur : 0;
+    if (d.type === 'u8' && d.max === 1) {
+      const row = document.createElement('div');
+      row.className = 'toggle-row'; row.id = 'prow_' + d.key;
+      const textWrap = document.createElement('span');
+      const lblSpan = document.createElement('span');
+      lblSpan.textContent = d.label + ' ';
+      const keySpan = document.createElement('span');
+      keySpan.style.cssText = 'color:var(--muted);font-family:Consolas;font-size:11px';
+      keySpan.textContent = d.key;
+      textWrap.append(lblSpan, keySpan);
+      row.appendChild(textWrap);
+      const btn = document.createElement('button');
+      btn.id = 'tbtn_' + d.key;
+      btn.textContent = val ? 'ON (1)' : 'OFF (0)';
+      btn.className = val ? 'active' : '';
+      btn.onclick = async () => {
+        const curVal = appState.params[d.key] ?? 0;
+        const next = curVal ? 0 : 1;
+        btn.textContent = next ? 'ON (1)' : 'OFF (0)';
+        btn.className = next ? 'active' : '';
+        await setParam(d.key, next);
+      };
+      row.appendChild(btn); container.appendChild(row); continue;
+    }
+    const row = document.createElement('div');
+    row.className = 'param-row'; row.id = 'prow_' + d.key;
+    const lbl = document.createElement('div');
+    lbl.className = 'param-label';
+    const lblName = document.createElement('span');
+    lblName.textContent = d.label;
+    const lblKey = document.createElement('span');
+    lblKey.className = 'key';
+    lblKey.textContent = d.key;
+    lbl.append(lblName, lblKey);
+    const ctrl = document.createElement('div'); ctrl.className = 'param-ctrl';
+    const range = document.createElement('input');
+    range.type = 'range'; range.min = d.min; range.max = d.max; range.step = d.step; range.value = val;
+    const btnMinus = document.createElement('button'); btnMinus.textContent = '−'; btnMinus.title = `−${d.step}`;
+    const btnPlus = document.createElement('button'); btnPlus.textContent = '+'; btnPlus.title = `+${d.step}`;
+    const num = document.createElement('input');
+    num.type = 'number'; num.id = 'pnum_' + d.key;
+    num.min = d.min; num.max = d.max; num.step = d.step; num.value = val;
+    range.oninput = () => { num.value = range.value; num.classList.add('pending'); };
+    range.onchange = () => { num.classList.remove('pending'); setParam(d.key, range.value); };
+    num.onchange = () => { range.value = num.value; num.classList.remove('pending'); setParam(d.key, num.value); };
+    btnMinus.onclick = () => {
+      const v = Number(Math.max(d.min, Number(num.value) - d.step).toFixed(6));
+      num.value = v; range.value = v; setParam(d.key, v);
+    };
+    btnPlus.onclick = () => {
+      const v = Number(Math.min(d.max, Number(num.value) + d.step).toFixed(6));
+      num.value = v; range.value = v; setParam(d.key, v);
+    };
+    ctrl.append(range, btnMinus, btnPlus, num);
+    row.append(lbl, ctrl); container.appendChild(row);
+  }
+}
+
+function updateUIState(st) {
+  appState = st;
+  document.getElementById('dotConn').className = 'dot ' + (st.connected ? 'ok' : '');
+  document.getElementById('lblConn').textContent = st.mockMode ? '演示模式' : (st.connected ? '已连接' : '未连接');
+  document.getElementById('btnConnect').textContent = st.connected && !st.mockMode ? '断开' : '连接';
+  document.getElementById('btnStartOcd').textContent = st.openocdRunning ? '停止 OpenOCD' : '启动 OpenOCD';
+  document.getElementById('lblHz').textContent = st.pitchSampleRateHz ?? st.sampleRateHz ?? 0;
+  document.getElementById('lblPtr').textContent = st.pitchSmallMotorPtr || '0x0';
+  const ms = st.status || {};
+  const pState = ms.pitchMotorState ?? 0;
+  const pTemp = Math.round(ms.pitchMotorTempMos || 0);
+  const mLabel = pState === 1 ? `使能 ${pTemp}℃` : (pState >= 8 ? `故障 0x${pState.toString(16)}` : `失能(${pState})`);
+  document.getElementById('lblMotor').textContent = mLabel;
+  const errEl = document.getElementById('lblPitchErr');
+  const lastErr = ms.pitchMotorLastErr || 0;
+  if (lastErr >= 8) {
+    errEl.textContent = `0x${lastErr.toString(16).toUpperCase()}`;
+    errEl.style.color = 'var(--red)';
+  } else if (lastErr > 0) {
+    errEl.textContent = `0x${lastErr.toString(16).toUpperCase()}`;
+    errEl.style.color = 'var(--amber)';
+  } else {
+    errEl.textContent = '无';
+    errEl.style.color = 'var(--accent)';
+  }
+  document.getElementById('lblDr16').textContent = DR16_NAMES[ms.dr16State] || ms.dr16State || '-';
+  document.getElementById('lblVis').textContent = `${ms.visionTracking ? '锁定' : '待机'} (${ms.visionRxCount || 0})`;
+
+  const sel = document.getElementById('elfSelect');
+  sel.innerHTML = '';
+  for (const c of (st.candidates || [])) {
+    const opt = document.createElement('option');
+    opt.value = c.path;
+    opt.textContent = `${c.relPath} (${new Date(c.mtimeMs).toLocaleTimeString()})`;
+    if (c.path === st.elfPath) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  if (!sel.children.length) {
+    const opt = document.createElement('option');
+    opt.textContent = '未找到 ELF (请先在 VS 中编译)';
+    sel.appendChild(opt);
+  }
+  const warn = document.getElementById('elfWarn');
+  if (!st.mockMode && (!st.elfPath || (st.missingSymbols && st.missingSymbols.length > 0))) {
+    warn.style.display = 'block';
+    warn.textContent = !st.elfPath
+      ? '未找到 ELF 文件：请在 Visual Studio (VisualGDB) 中先编译一次工程，然后点击“重新扫描”。'
+      : `当前 ELF 缺少 ${st.missingSymbols.length} 个小 Pitch 调试符号，请先用 VisualGDB 编译最新固件并重新扫描。`;
+  } else {
+    warn.style.display = 'none';
+  }
+  const m = st.params.g_gimbal_pitch_test_mode;
+  [0, 1, 2, 3].forEach(i => {
+    const btn = document.getElementById('modeBtn' + i);
+    if (btn) btn.className = (m === i) ? 'active' : '';
+  });
+  if (!document.activeElement || !document.getElementById('paramsContainer').contains(document.activeElement)) {
+    renderParams();
+  }
+}
+
+// -------------------- Canvas Oscilloscope --------------------
+function getCanvasLayout() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  return { dpr, w, h, padL: 54, padR: 14, padT: 14, padB: 24 };
+}
+function xToTime(x, layout, tMin, winSec) {
+  const pw = layout.w - layout.padL - layout.padR;
+  return tMin + ((x - layout.padL) / pw) * winSec * 1000;
+}
+function timeToX(t, layout, tMin, winSec) {
+  const pw = layout.w - layout.padL - layout.padR;
+  return layout.padL + ((t - tMin) / (winSec * 1000)) * pw;
+}
+function valToY(v, yMin, yMax, layout) {
+  const ph = layout.h - layout.padT - layout.padB;
+  return layout.padT + ((yMax - v) / (yMax - yMin)) * ph;
+}
+function getSampleAtX(px, layout, tMin, winSec) {
+  const t = xToTime(px, layout, tMin, winSec);
+  let best = null, bestD = Infinity;
+  for (let i = samples.length - 1; i >= 0; i--) {
+    const d = Math.abs(samples[i].t - t);
+    if (d < bestD) { bestD = d; best = samples[i]; }
+    if (samples[i].t < t - 2000) break;
+  }
+  return best;
+}
+let hoverX = null;
+
+function drawScope() {
+  const layout = getCanvasLayout();
+  const { dpr, w, h, padL, padR, padT, padB } = layout;
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#0a0e14';
+  ctx.fillRect(0, 0, w, h);
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const winSec = Number(document.getElementById('timeWindow').value || 10);
+  const now = samples.length ? samples[samples.length - 1].t : Date.now();
+  const tMin = now - winSec * 1000;
+  let yMin = Number(document.getElementById('yMin').value);
+  let yMax = Number(document.getElementById('yMax').value);
+  if (document.getElementById('chkAutoY').checked) {
+    yMin = Infinity; yMax = -Infinity;
+    for (let i = samples.length - 1; i >= 0; i--) {
+      const s = samples[i];
+      if (s.t < tMin) break;
+      for (const key of enabledChannels) {
+        const v = s[key];
+        if (Number.isFinite(v)) { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }
+      }
+    }
+    if (!Number.isFinite(yMin)) { yMin = -10; yMax = 10; }
+    const span = Math.max(1e-3, yMax - yMin);
+    yMin -= span * 0.12; yMax += span * 0.12;
+  }
+  if (yMax <= yMin) yMax = yMin + 1;
+  ctx.strokeStyle = '#1b2432'; ctx.lineWidth = 1;
+  ctx.font = '11px Consolas, monospace'; ctx.fillStyle = '#7b8da6';
+  for (let i = 0; i <= 6; i++) {
+    const y = padT + (ph * i) / 6;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    const v = yMax - ((yMax - yMin) * i) / 6;
+    ctx.fillText(v.toFixed(2), 4, y + 4);
+  }
+  for (let i = 0; i <= 5; i++) {
+    const x = padL + (pw * i) / 5;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke();
+    const secAgo = -(winSec * (5 - i) / 5);
+    ctx.fillText(`${secAgo.toFixed(1)}s`, x - 14, h - 6);
+  }
+  if (yMin < 0 && yMax > 0) {
+    const zy = padT + ph * (yMax / (yMax - yMin));
+    ctx.strokeStyle = '#33445d';
+    ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(padL + pw, zy); ctx.stroke();
+  }
+
+  for (const snap of snapshots) {
+    for (const ch of CHANNELS) {
+      if (!enabledChannels.has(ch.key)) continue;
+      ctx.strokeStyle = snap.color;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); let started = false;
+      for (const s of snap.samples) {
+        if (s.t < tMin) continue;
+        const v = s[ch.key]; if (!Number.isFinite(v)) continue;
+        const x = timeToX(s.t, layout, tMin, winSec);
+        const y = valToY(v, yMin, yMax, layout);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  for (const ch of CHANNELS) {
+    if (!enabledChannels.has(ch.key)) continue;
+    ctx.strokeStyle = ch.color; ctx.lineWidth = 1.6;
+    ctx.beginPath(); let started = false;
+    for (const s of samples) {
+      if (s.t < tMin) continue;
+      const v = s[ch.key]; if (!Number.isFinite(v)) continue;
+        const x = timeToX(s.t, layout, tMin, winSec);
+        const y = valToY(v, yMin, yMax, layout);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const cursorColors = ['#38bdf8', '#f59e0b'];
+  const cursorLabels = ['C1', 'C2'];
+  const cursorSamples = [null, null];
+  for (let ci = 0; ci < 2; ci++) {
+    const cx = cursors[ci];
+    if (cx === null || cx < padL || cx > padL + pw) continue;
+    ctx.strokeStyle = cursorColors[ci]; ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ph); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = cursorColors[ci];
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.fillText(cursorLabels[ci], cx + 3, padT + 12);
+    const s = getSampleAtX(cx, layout, tMin, winSec);
+    cursorSamples[ci] = s;
+    if (s) {
+      for (const ch of CHANNELS) {
+        if (!enabledChannels.has(ch.key)) continue;
+        const v = s[ch.key]; if (!Number.isFinite(v)) continue;
+        const y = valToY(v, yMin, yMax, layout);
+        ctx.fillStyle = ch.color;
+        ctx.beginPath(); ctx.arc(cx, y, 3, 0, 2 * Math.PI); ctx.fill();
+      }
+    }
+  }
+
+  if (hoverX !== null && hoverX >= padL && hoverX <= padL + pw && samples.length && activeCursorMode === null) {
+    const nearest = getSampleAtX(hoverX, layout, tMin, winSec);
+    if (nearest) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath(); ctx.moveTo(hoverX, padT); ctx.lineTo(hoverX, padT + ph); ctx.stroke();
+      let ly = padT + 14;
+      const visChannels = CHANNELS.filter(c => enabledChannels.has(c.key));
+      ctx.fillStyle = 'rgba(15,20,28,0.88)';
+      ctx.fillRect(hoverX + 8, padT + 2, 165, visChannels.length * 15 + 10);
+      ctx.font = '11px Consolas, monospace';
+      for (const ch of visChannels) {
+        ctx.fillStyle = ch.color;
+        const v = nearest[ch.key];
+        ctx.fillText(`${ch.label}: ${Number.isFinite(v) ? v.toFixed(3) : '-'}`, hoverX + 14, ly);
+        ly += 15;
+      }
+    }
+  }
+
+  ctx.restore();
+  updateCursorStats(cursorSamples, layout, tMin, winSec);
+  requestAnimationFrame(drawScope);
+}
+
+function updateCursorStats(cursorSamples, layout, tMin, winSec) {
+  const el = document.getElementById('cursorStats');
+  if (cursors[0] === null && cursors[1] === null) { el.textContent = ''; return; }
+  const parts = [];
+  for (let ci = 0; ci < 2; ci++) {
+    if (cursors[ci] === null) continue;
+    const t = xToTime(cursors[ci], layout, tMin, winSec);
+    const relS = ((t - (samples.length ? samples[samples.length - 1].t : Date.now())) / 1000).toFixed(3);
+    parts.push(`C${ci + 1}: ${relS}s`);
+  }
+  if (cursors[0] !== null && cursors[1] !== null) {
+    const t0 = xToTime(cursors[0], layout, tMin, winSec);
+    const t1 = xToTime(cursors[1], layout, tMin, winSec);
+    parts.push(`ΔT: ${((t1 - t0) / 1000).toFixed(3)}s`);
+    const s0 = cursorSamples[0], s1 = cursorSamples[1];
+    if (s0 && s1) {
+      for (const ch of CHANNELS.filter(c => enabledChannels.has(c.key))) {
+        const v0 = s0[ch.key], v1 = s1[ch.key];
+        if (Number.isFinite(v0) && Number.isFinite(v1)) parts.push(`Δ${ch.label}: ${(v1 - v0).toFixed(3)}`);
+      }
+    }
+  }
+  el.textContent = parts.join('   ');
+}
+
+function getCanvasRelX(e) { return e.clientX - canvas.getBoundingClientRect().left; }
+
+canvas.addEventListener('mousemove', e => {
+  const x = getCanvasRelX(e);
+  hoverX = x;
+  if (draggingCursorIdx !== null) { cursors[draggingCursorIdx] = x; updateCursorBtns(); }
+});
+canvas.addEventListener('mouseleave', () => { hoverX = null; draggingCursorIdx = null; });
+canvas.addEventListener('mousedown', e => {
+  e.preventDefault();
+  const x = getCanvasRelX(e);
+  for (let ci = 0; ci < 2; ci++) {
+    if (cursors[ci] !== null && Math.abs(x - cursors[ci]) <= 10) { draggingCursorIdx = ci; return; }
+  }
+  if (activeCursorMode === 'c1') { cursors[0] = x; activeCursorMode = null; updateCursorBtns(); }
+  else if (activeCursorMode === 'c2') { cursors[1] = x; activeCursorMode = null; updateCursorBtns(); }
+});
+canvas.addEventListener('mouseup', () => { draggingCursorIdx = null; });
+
+function updateCursorBtns() {
+  document.getElementById('btnCursorC1').className = activeCursorMode === 'c1' ? 'active' : '';
+  document.getElementById('btnCursorC2').className = activeCursorMode === 'c2' ? 'active' : '';
+}
+document.getElementById('btnCursorC1').onclick = () => { activeCursorMode = activeCursorMode === 'c1' ? null : 'c1'; updateCursorBtns(); };
+document.getElementById('btnCursorC2').onclick = () => { activeCursorMode = activeCursorMode === 'c2' ? null : 'c2'; updateCursorBtns(); };
+document.getElementById('btnClearCursors').onclick = () => {
+  cursors = [null, null]; activeCursorMode = null; updateCursorBtns();
+  document.getElementById('cursorStats').textContent = '';
+};
+
+document.getElementById('btnSnapshot').onclick = () => {
+  const winSec = Number(document.getElementById('timeWindow').value || 10);
+  const anchor = samples.length ? samples[samples.length - 1].t : Date.now();
+  const cutoff = anchor - winSec * 1000;
+  const snap = {
+    samples: samples.filter(s => s.t >= cutoff).map(s => ({ ...s })),
+    color: SNAP_COLORS[snapshots.length % SNAP_COLORS.length],
+    label: `快照 ${snapshots.length + 1}`,
+  };
+  snapshots.push(snap);
+  if (snapshots.length > 4) snapshots.shift();
+  appendLog(`已保存${snap.label}（${snap.samples.length} 点）`);
+};
+document.getElementById('btnClearSnap').onclick = () => { snapshots = []; appendLog('已清除所有快照'); };
+
+document.querySelectorAll('.tab').forEach(t => {
+  t.onclick = () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+    t.classList.add('active');
+    activeTab = t.dataset.tab;
+    renderParams();
+  };
+});
+document.querySelectorAll('.preset-btn').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.preset-btn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    enabledChannels = new Set(PRESETS[b.dataset.preset]);
+    renderChannelsBar();
+  };
+});
+document.getElementById('chkAutoY').onchange = e => {
+  document.getElementById('yMin').disabled = e.target.checked;
+  document.getElementById('yMax').disabled = e.target.checked;
+};
+document.getElementById('btnPause').onclick = () => {
+  paused = !paused;
+  document.getElementById('btnPause').textContent = paused ? '恢复' : '暂停';
+  document.getElementById('btnPause').className = paused ? 'active' : '';
+};
+document.getElementById('btnClearPlot').onclick = () => { samples = []; snapshots = []; };
+document.getElementById('sampleRateSel').onchange = e => {
+  api('/api/sample_rate', { ms: Number(e.target.value) }).catch(err => appendLog(err.message));
+};
+document.getElementById('btnStartOcd').onclick = async () => {
+  try {
+    if (appState.openocdRunning) {
+      await api('/api/openocd/stop', {});
+    } else {
+      await api('/api/openocd/start', {
+        speedKhz: Number(document.getElementById('swdSpeed').value),
+        port: Number(document.getElementById('tclPort').value),
+      });
+    }
+  } catch (e) { appendLog(e.message); }
+};
+document.getElementById('btnConnect').onclick = async () => {
+  try {
+    if (appState.connected && !appState.mockMode) {
+      await api('/api/disconnect', {});
+    } else {
+      await api('/api/connect', {
+        axis: AXIS,
+        host: document.getElementById('tclHost').value,
+        port: Number(document.getElementById('tclPort').value),
+        elfPath: document.getElementById('elfSelect').value || undefined,
+      });
+    }
+  } catch (e) { appendLog('连接失败: ' + e.message); }
+};
+document.getElementById('btnMock').onclick = async () => {
+  try { await api('/api/connect', { axis: AXIS, mockMode: !appState.mockMode }); } catch (e) { appendLog(e.message); }
+};
+document.getElementById('btnEstop').onclick = () => api('/api/estop', {}).catch(e => appendLog(e.message));
+document.getElementById('btnClearErr').onclick = () => setParam('g_gimbal_dm_clear_err', 1);
+document.getElementById('btnRefresh').onclick = () => api('/api/refresh', { axis: AXIS }).catch(e => appendLog(e.message));
+document.getElementById('btnReloadElf').onclick = () => api('/api/elf', {}).catch(e => appendLog(e.message));
+document.getElementById('elfSelect').onchange = e => api('/api/elf', { elfPath: e.target.value }).catch(err => appendLog(err.message));
+
+document.getElementById('btnExportCode').onclick = () => {
+  const p = appState.params;
+  const f = (k, d) => (p[k] !== undefined ? Number(p[k]).toFixed(4) + 'f' : d);
+  const code = `/* === 小 Pitch 符号当前值 === */
+volatile float g_gimbal_pitch_gravity_ff     = ${f('g_gimbal_pitch_gravity_ff', '0.0000f')};
+volatile float gimbal_pitch_vel_ff_gain      = ${f('gimbal_pitch_vel_ff_gain', '1.0000f')};
+/* 角度环: Kp=${f('pitch_ang_kp', '12.0000f')}, Ki=${f('pitch_ang_ki', '0.3000f')}, IntegralLimit=${f('pitch_ang_ilim', '20.0000f')} deg/s, DeadBand=${f('pitch_ang_deadband', '0.0100f')} deg */
+/* 速度环: NativeKd=${f('pitch_native_kd', '1.8000f')}, speed_PID.Ki=${f('pitch_spd_ki', '0.0300f')}, IntegralLimit=${f('pitch_spd_ilim', '0.6500f')} Nm, LPF=${f('pitch_spd_lpf', '0.4500f')}, MaxTorque=${f('pitch_max_torque', '2.5000f')} Nm */`;
+  document.getElementById('codeOut').textContent = code;
+  document.getElementById('codeModal').style.display = 'flex';
+};
+
+function copyExportCode() {
+  navigator.clipboard.writeText(document.getElementById('codeOut').textContent);
+  appendLog('已复制小 Pitch 参数代码到剪贴板。');
+}
+
+document.getElementById('btnExportCsv').onclick = () => {
+  if (!samples.length) return;
+  const t0 = samples[0].t;
+  const baseKeys = ['t', 't_rel_s', ...CHANNELS.map(c => c.key)];
+  const lines = [
+    baseKeys.join(','),
+    ...samples.map(s => [
+      s.t,
+      ((s.t - t0) / 1000).toFixed(4),
+      ...CHANNELS.map(c => s[c.key] ?? ''),
+    ].join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `pitch_wave_${Date.now()}.csv`;
+  a.click();
+};
+
+// -------------------- Init & SSE --------------------
+renderChannelsBar();
+api('/api/state?axis=' + AXIS).then(st => {
+  (st.logs || []).forEach(appendLog);
+  updateUIState(st);
+  if (st.targetMs) {
+    const sel = document.getElementById('sampleRateSel');
+    let best = null, bestD = Infinity;
+    for (const opt of sel.options) {
+      const d = Math.abs(Number(opt.value) - st.targetMs);
+      if (d < bestD) { bestD = d; best = opt; }
+    }
+    if (best) best.selected = true;
+  }
+});
+
+const es = new EventSource('/api/stream?axis=' + AXIS);
+es.addEventListener('state', e => updateUIState(JSON.parse(e.data)));
+es.addEventListener('log', e => appendLog(JSON.parse(e.data).line));
+es.addEventListener('sample', e => {
+  const s = JSON.parse(e.data);
+  lastSample = s;
+  document.getElementById('dotImu').className = 'dot ' + (s.imu_fresh || s.p_imu_fresh ? 'ok' : 'err');
+  for (const ch of CHANNELS) {
+    const el = document.getElementById('chv_' + ch.key);
+    if (el && Number.isFinite(s[ch.key])) el.textContent = s[ch.key].toFixed(2);
+  }
+  if (!paused) {
+    samples.push(s);
+    const winSec = Number(document.getElementById('timeWindow').value || 10);
+    const cutoff = Date.now() - (winSec + 15) * 1000;
+    while (samples.length > 0 && samples[0].t < cutoff) samples.shift();
+  }
+});
+
+requestAnimationFrame(drawScope);
+</script>
+</body>
+</html>
