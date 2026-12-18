@@ -193,7 +193,7 @@ static const PID_Init_Config_s gimbal_yaw_angle_pid_f405 = {
 };
 
 static const PID_Init_Config_s gimbal_yaw_speed_pid_f405 = {
-    /* Kp=0 由达妙原生 NativeKd=2.5 承担，Ki=0.03 克服滑环与同步带静摩擦（限幅 ±0.65 Nm） */
+    /* 速度比例由达妙原生 NativeKd 承担，积分项用于克服滑环与同步带静摩擦。 */
     .Kp = 0.0f,
     .Ki = GIMBAL_F405_YAW_SPD_KI_NM_DEG,
     .Kd = 0.0f,
@@ -991,7 +991,7 @@ void GimbalInit(void)
         },
         .angle_feedback_ptr = &gimba_IMU_data->YawTotalAngle,
         .speed_feedback_ptr = &gimba_IMU_data->Gyro[IMU_GYRO_INDEX_YAW],
-        .speed_feedback_lpf_alpha = 0.45f,
+        .speed_feedback_lpf_alpha = 0.4f,
         .output_dir = GIMBAL_YAW_DIR,
         .native_kd = GIMBAL_F405_YAW_MIT_KD,
         .max_torque_limit = 2.5f,

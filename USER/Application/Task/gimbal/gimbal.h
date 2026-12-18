@@ -71,9 +71,9 @@ typedef struct
 #define GIMBAL_F405_YAW_KI_RAD_PER_DEGS (0.5f * DegreesToRadians)   /* rad/s per deg*s -> 0.5 (deg/s)/(deg*s) (实测整定) */
 #define GIMBAL_F405_YAW_I_LIMIT_RAD_S   (0.08f)                     /* rad/s -> 4.58 deg/s */
 #define GIMBAL_F405_YAW_SPD_LIMIT_RAD_S (650.0f * DegreesToRadians) /* rad/s -> 650.0 deg/s (实测整定，底层受 VMAX=10 限幅) */
-#define GIMBAL_F405_YAW_SPD_KI_NM_DEG   (0.03f)  /* N*m/(deg/s*s)，实测整定 */
-#define GIMBAL_F405_YAW_SPD_I_LIM_NM    (0.65f)  /* N*m */
-#define GIMBAL_F405_YAW_MIT_KD          (2.5f)   /* N*m/(rad/s)，实测 2.9 边缘尖叫，锁定 2.5 */
+#define GIMBAL_F405_YAW_SPD_KI_NM_DEG   (0.145f) /* N*m/(deg/s*s) */
+#define GIMBAL_F405_YAW_SPD_I_LIM_NM    (0.5f)   /* N*m */
+#define GIMBAL_F405_YAW_MIT_KD          (2.2f)   /* N*m/(rad/s)，实测 2.9 边缘尖叫 */
 
 #define GIMBAL_F405_PITCH_KP_RAD_DEG    (23.0f * DegreesToRadians)  /* rad/s per deg -> 23.0 (deg/s)/deg (实测整定) */
 #define GIMBAL_F405_PITCH_KI_RAD_DEGS   (2.0f * DegreesToRadians)   /* rad/s per deg*s -> 2.0 (deg/s)/(deg*s) (实测整定) */
