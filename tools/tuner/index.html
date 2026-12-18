@@ -176,8 +176,10 @@
     <span class="pill"><span id="dotConn" class="dot"></span><span id="lblConn">未连接</span></span>
     <span class="pill">采样 <b id="lblHz">0</b> Hz</span>
     <span class="pill">电机 <b id="lblMotor">-</b></span>
+    <span class="pill">Yaw故障 <b id="lblYawErr" style="color:var(--green)">无</b></span>
     <span class="pill">IMU <span id="dotImu" class="dot"></span></span>
     <span class="pill">DR16 <b id="lblDr16">-</b></span>
+    <span class="pill">大Pitch <b id="lblBigPitch">-.--- rad</b></span>
     <span class="pill">视觉 <b id="lblVis">0</b></span>
     <button id="btnClearErr" class="warn">清错 0xFB</button>
     <button id="btnEstop" class="danger">急停 E-STOP</button>
@@ -222,6 +224,23 @@
             <button onclick="setParam('g_gimbal_yaw_target_speed_deg_s', 0)">速 0</button>
             <button onclick="setParam('g_gimbal_yaw_target_speed_deg_s', 60)">速 +60</button>
             <button onclick="setParam('g_gimbal_yaw_target_speed_deg_s', 120)">速 +120</button>
+          </div>
+          <!-- 大 Pitch 快捷控制 -->
+          <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
+            <div style="font-size:11px;color:var(--accent);font-weight:700;margin-bottom:6px;">大 Pitch 快捷</div>
+            <div class="quick-row">
+              <button onclick="bigPitchDeploy()" style="flex:1">▲ 展开</button>
+              <button onclick="bigPitchFold()"   style="flex:1" class="warn">▼ 折叠</button>
+            </div>
+            <div id="bigPitchStatus" style="font-size:11px;color:var(--muted);margin-top:2px;"></div>
+          </div>
+          <!-- 小 Pitch 快捷控制 -->
+          <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
+            <div style="font-size:11px;color:var(--accent);font-weight:700;margin-bottom:6px;">小 Pitch 快捷</div>
+            <div class="quick-row">
+              <button onclick="smallPitchLockHorizontal()">锁水平 (0°)</button>
+              <button onclick="setParam('g_gimbal_pitch_lock_enable', 0)" class="warn">小Pitch 失能</button>
+            </div>
           </div>
           <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
             <div style="font-size:11px;color:var(--accent);font-weight:700;margin-bottom:6px;">往返阶跃自动模式</div>
@@ -379,6 +398,143 @@ function showParamError(key) {
   setTimeout(() => badge.remove(), 2500);
 }
 
+// --- 大 Pitch 快捷 ---
+// 模拟左上右中联锁：
+//   展开：先关 Yaw 锁 + 锁当前小Pitch → 置 deploy_enable=1 → 轮询大Pitch位置
+//         大Pitch < 0.85 rad：保持 Yaw 锁关；≥ 0.85 rad：自动开 Yaw 锁
+//   折叠：先关 Yaw 锁 + 小Pitch锁 → 置 deploy_enable=0
+// YAW_UNLOCK_RAD 对应 gimbal.h GIMBAL_PITCH_BIG_YAW_UNLOCK_RAD = 0.85
+const BIG_PITCH_YAW_UNLOCK_RAD = 0.85;
+let bigPitchInterlockTimer = null;
+
+function bigPitchDeploy() {
+  if (bigPitchInterlockTimer) { clearInterval(bigPitchInterlockTimer); bigPitchInterlockTimer = null; }
+
+  // Step1: 锁当前小Pitch（保持当前角，不改 target_deg），关 Yaw 锁
+  setParam('g_gimbal_yaw_lock_enable', 0);
+  // 小Pitch：先把 target 写成当前 IMU pitch（由 g_gimbal_pitch_dbg 暂不可读，用 0° 水平作台架默认）
+  setParam('g_gimbal_pitch_target_deg', 0);
+  setParam('g_gimbal_pitch_lock_enable', 1);
+
+  setTimeout(async () => {
+    // Step2: 触发展开
+    await setParam('g_gimbal_big_pitch_deploy_enable', 1);
+    updateBigPitchStatus('展开中… 大Pitch < 0.85 rad，Yaw 锁关');
+
+    // Step3: 轮询大Pitch位置，超过 0.85 rad 后自动开 Yaw 锁
+    bigPitchInterlockTimer = setInterval(async () => {
+      const pos = appState.status.bigPitchPosRad ?? 0;
+      if (pos >= BIG_PITCH_YAW_UNLOCK_RAD) {
+        clearInterval(bigPitchInterlockTimer);
+        bigPitchInterlockTimer = null;
+        await setParam('g_gimbal_yaw_lock_enable', 1);
+        updateBigPitchStatus(`展开完成 ✓  大Pitch ${pos.toFixed(3)} rad ≥ 0.85，Yaw 锁已开`);
+      } else {
+        updateBigPitchStatus(`展开中… 大Pitch ${pos.toFixed(3)} rad（等待 ≥ 0.85 解锁 Yaw）`);
+      }
+    }, 200);
+  }, 80);
+}
+
+function bigPitchFold() {
+  if (bigPitchInterlockTimer) { clearInterval(bigPitchInterlockTimer); bigPitchInterlockTimer = null; }
+
+  // 模拟左上右下联锁折叠：
+  //   Step1: 大Pitch ≥ 0.85 rad → Yaw 保持闭环，驱动 Yaw 归中到上电初始角（g_dr16_yaw_boot_enc_rad）
+  //          连续 500ms 对齐误差 < 0.05rad，才放行折叠
+  //   Step2: 放行 deploy_enable=0，大Pitch开始下落
+  //   Step3: 大Pitch < 0.85 rad → 关 Yaw 锁，防止别住折叠臂
+
+  const bootEnc = appState.status.yawBootEncRad;
+  const bigPos  = appState.status.bigPitchPosRad;
+
+  // 大Pitch已在低位或 bootEnc 未捕获：直接折叠
+  if (bigPos < BIG_PITCH_YAW_UNLOCK_RAD || bootEnc === null || !Number.isFinite(bootEnc)) {
+    setParam('g_gimbal_yaw_lock_enable', 0);
+    setParam('g_gimbal_pitch_lock_enable', 0);
+    setTimeout(() => {
+      setParam('g_gimbal_big_pitch_deploy_enable', 0);
+      updateBigPitchStatus('折叠中（大Pitch已在低位，直接坐底）');
+    }, 80);
+    return;
+  }
+
+  let alignOkTicks = 0;
+  const ALIGN_TOL_RAD = 0.05;
+  const ALIGN_SETTLE_MS = 500;
+  const POLL_MS = 100;
+  const ALIGN_SETTLE_TICKS = ALIGN_SETTLE_MS / POLL_MS;
+
+  updateBigPitchStatus('折叠准备：Yaw 归中到上电初始角…');
+  setParam('g_gimbal_yaw_lock_enable', 1);
+  setParam('g_gimbal_pitch_lock_enable', 1);
+  setParam('g_gimbal_pitch_target_deg', 0);
+
+  bigPitchInterlockTimer = setInterval(async () => {
+    const curBigPos  = appState.status.bigPitchPosRad ?? 0;
+    const curBootEnc = appState.status.yawBootEncRad;
+    const curSample  = lastSample;
+
+    if (curBigPos < BIG_PITCH_YAW_UNLOCK_RAD) {
+      clearInterval(bigPitchInterlockTimer); bigPitchInterlockTimer = null;
+      await setParam('g_gimbal_yaw_lock_enable', 0);
+      updateBigPitchStatus(`折叠完成 ✓  大Pitch ${curBigPos.toFixed(3)} rad < 0.85，Yaw锁已关，小Pitch保持`);
+      return;
+    }
+
+    if (!curSample || !Number.isFinite(curBootEnc)) {
+      updateBigPitchStatus('折叠准备：等待传感器数据…'); return;
+    }
+    const motorPosRad = curSample.motor_pos_rad;
+    if (!Number.isFinite(motorPosRad)) {
+      updateBigPitchStatus('折叠准备：Yaw编码器未就绪…'); return;
+    }
+
+    let alignErr = curBootEnc - motorPosRad;
+    while (alignErr >  Math.PI) alignErr -= 2 * Math.PI;
+    while (alignErr < -Math.PI) alignErr += 2 * Math.PI;
+
+    const targetDeg = curSample.measure_deg + alignErr * (180 / Math.PI);
+    await setParam('g_gimbal_yaw_target_deg', Number(targetDeg.toFixed(3)));
+
+    if (Math.abs(alignErr) < ALIGN_TOL_RAD) alignOkTicks++;
+    else alignOkTicks = 0;
+
+    updateBigPitchStatus(
+      `折叠准备：Yaw对齐 err=${(alignErr*180/Math.PI).toFixed(1)}° (${alignOkTicks}/${ALIGN_SETTLE_TICKS}达标)`
+    );
+
+    if (alignOkTicks >= ALIGN_SETTLE_TICKS) {
+      clearInterval(bigPitchInterlockTimer); bigPitchInterlockTimer = null;
+      await setParam('g_gimbal_big_pitch_deploy_enable', 0);
+      updateBigPitchStatus('折叠中… Yaw已归中，大Pitch下落，等待 < 0.85 关Yaw锁');
+
+      bigPitchInterlockTimer = setInterval(async () => {
+        const p = appState.status.bigPitchPosRad ?? 0;
+        if (p < BIG_PITCH_YAW_UNLOCK_RAD) {
+          clearInterval(bigPitchInterlockTimer); bigPitchInterlockTimer = null;
+          // 遥控逻辑：大Pitch低于0.85时只锁死Yaw，小Pitch全程保持闭环不关
+          await setParam('g_gimbal_yaw_lock_enable', 0);
+          updateBigPitchStatus(`折叠完成 ✓  大Pitch ${p.toFixed(3)} rad < 0.85，Yaw锁已关，小Pitch保持`);
+        } else {
+          updateBigPitchStatus(`折叠中… 大Pitch ${p.toFixed(3)} rad（等待 < 0.85 关Yaw锁）`);
+        }
+      }, POLL_MS);
+    }
+  }, POLL_MS);
+}
+
+function updateBigPitchStatus(msg) {
+  const el = document.getElementById('bigPitchStatus');
+  if (el) el.textContent = msg;
+}
+
+// --- 小 Pitch 快捷：锁水平 ---
+function smallPitchLockHorizontal() {
+  setParam('g_gimbal_pitch_target_deg', 0);
+  setParam('g_gimbal_pitch_lock_enable', 1);
+}
+
 function stepAngle(delta) {
   const base = Number(appState.params.g_gimbal_yaw_target_deg ?? (lastSample ? lastSample.measure_deg : 0));
   setParam('g_gimbal_yaw_target_deg', Number((base + delta).toFixed(2)));
@@ -451,9 +607,16 @@ function renderParams() {
       row.className = 'toggle-row'; row.id = 'prow_' + d.key;
       row.innerHTML = `<span>${d.label} <span style="color:var(--muted);font-family:Consolas;font-size:11px">${d.key}</span></span>`;
       const btn = document.createElement('button');
+      btn.id = 'tbtn_' + d.key;
       btn.textContent = val ? 'ON (1)' : 'OFF (0)';
       btn.className = val ? 'active' : '';
-      btn.onclick = () => setParam(d.key, val ? 0 : 1);
+      btn.onclick = async () => {
+        const cur = appState.params[d.key] ?? 0;
+        const next = cur ? 0 : 1;
+        btn.textContent = next ? 'ON (1)' : 'OFF (0)';
+        btn.className = next ? 'active' : '';
+        await setParam(d.key, next);
+      };
       row.appendChild(btn); container.appendChild(row); continue;
     }
     const row = document.createElement('div');
@@ -497,8 +660,24 @@ function updateUIState(st) {
   const ms = st.status || {};
   const mLabel = ms.motorState === 1 ? `使能 ${Math.round(ms.motorTempMos||0)}℃` : (ms.motorState >= 8 ? `故障 0x${ms.motorState.toString(16)}` : `失能(${ms.motorState||0})`);
   document.getElementById('lblMotor').textContent = mLabel;
+  // Yaw 故障码：motorLastErr 是历史最后一次非零故障码，0=无故障
+  const yawErrEl = document.getElementById('lblYawErr');
+  const lastErr = ms.motorLastErr || 0;
+  if (lastErr >= 8) {
+    yawErrEl.textContent = `0x${lastErr.toString(16).toUpperCase()}`;
+    yawErrEl.style.color = 'var(--red)';
+  } else if (lastErr > 0) {
+    yawErrEl.textContent = `0x${lastErr.toString(16).toUpperCase()}`;
+    yawErrEl.style.color = 'var(--amber)';
+  } else {
+    yawErrEl.textContent = '无';
+    yawErrEl.style.color = 'var(--green)';
+  }
   document.getElementById('lblDr16').textContent = DR16_NAMES[ms.dr16State] || ms.dr16State || '-';
   document.getElementById('lblVis').textContent = `${ms.visionTracking ? '锁定' : '待机'} (${ms.visionRxCount || 0})`;
+  const bpPos = ms.bigPitchPosRad;
+  const bpLabel = Number.isFinite(bpPos) ? `${bpPos.toFixed(3)} rad` : '-.--- rad';
+  document.getElementById('lblBigPitch').textContent = bpLabel;
   const sel = document.getElementById('elfSelect');
   sel.innerHTML = '';
   for (const c of (st.candidates || [])) {

@@ -67,6 +67,7 @@ volatile float g_dr16_yaw_rate_deg_s = 80.0f;
 volatile float g_dr16_pitch_rate_deg_s = 80.0f;
 volatile float g_dr16_yaw_acc_lpf_alpha = 0.35f; /* Yaw 指令加速度一阶低通系数 (200Hz 下 0.35 约 17Hz 截止) */
 volatile DR16_Ctrl_State_e g_dr16_ctrl_state = DR16_CTRL_OFFLINE;
+volatile float g_dr16_yaw_boot_enc_rad = 0.0f;  /* 上电首帧 Yaw 编码器角（台架折叠归中基准，与 s_dr16_yaw_boot_enc_rad 同步） */
 volatile uint8_t g_dr16_auto_aim_active = 0U;    /* 1: 双上自瞄档激活 */
 volatile uint8_t g_dr16_vision_tracking = 0U;    /* 1: 视觉在线且有效锁定目标 */
 
@@ -453,6 +454,7 @@ static void DR16_ControlSet(void)
     {
         s_dr16_yaw_boot_enc_rad = yaw_dm_motor->Data.Position;
         s_dr16_yaw_boot_captured = 1U;
+        g_dr16_yaw_boot_enc_rad = yaw_dm_motor->Data.Position; /* 同步到全局，供台架折叠联锁读取 */
     }
 
     shoot_cmd_send.bullet_speed = (Bullet_Speed_e)25;

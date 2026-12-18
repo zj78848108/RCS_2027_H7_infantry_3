@@ -84,8 +84,8 @@ Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg = {0};
 /* 大 Pitch 展开并顶紧竖直机械限位调试开关与参数（默认 0 锁纯零力矩，数值同 F405） */
 volatile uint8_t g_gimbal_big_pitch_deploy_enable = 0U;
 volatile float g_gimbal_big_pitch_deploy_pos = 1.33f;
-volatile float g_gimbal_big_pitch_ramp_rate = GIMBAL_PITCH_BIG_RAMP_RATE_RAD_S;
-volatile float g_gimbal_big_pitch_fold_rate = GIMBAL_PITCH_BIG_FOLD_RATE_RAD_S;
+volatile float g_gimbal_big_pitch_ramp_rate = 0.8f; /* 台架调试默认慢速展开；实车恢复 GIMBAL_PITCH_BIG_RAMP_RATE_RAD_S (2.6) */
+volatile float g_gimbal_big_pitch_fold_rate = 0.5f; /* 台架调试默认慢速折叠；实车恢复 GIMBAL_PITCH_BIG_FOLD_RATE_RAD_S (1.5) */
 volatile float g_gimbal_big_pitch_deploy_kp = 15.0f;
 volatile float g_gimbal_big_pitch_deploy_kd = 1.2f;
 volatile float g_gimbal_big_pitch_deploy_ff = 0.0f;
@@ -718,8 +718,9 @@ static void Gimbal_UpdateBigPitch(uint8_t enable_requested)
     g_gimbal_big_pitch_dbg.motor_torque_nm = (pitch_big_dm_motor != NULL) ? pitch_big_dm_motor->Data.Torque : 0.0f;
 
     uint8_t rc_gimbal_active = (gimbal_cmd_recv.gimbal_mode != GIMBAL_ZERO_FORCE) ? 1U : 0U;
-    uint8_t big_pitch_en = (rc_gimbal_active != 0U) ||
-                           (g_gimbal_big_pitch_deploy_enable != 0U);
+    /* 台架模式下始终保持大Pitch使能（deploy=1展开，deploy=0缓降折叠，均需闭环）；
+     * 只有 enable_requested=0（台架总使能关）或 motor_ready=false 时才零力矩。 */
+    uint8_t big_pitch_en = 1U;
     if ((enable_requested == 0U) || (big_pitch_en == 0U) || !motor_ready)
     {
         s_big_pitch_holding_stop = 0U;
@@ -760,9 +761,13 @@ static void Gimbal_UpdateBigPitch(uint8_t enable_requested)
             }
             else
             {
-                target_pos = Gimbal_Clamp(g_gimbal_big_pitch_deploy_pos,
-                                          GIMBAL_PITCH_BIG_MIN_RAD,
-                                          GIMBAL_PITCH_BIG_MAX_RAD);
+                /* 台架模式：deploy_enable=1 → 展开到目标角；deploy_enable=0 → 缓降折叠到底限位
+                 * 两者均走梯形速度规划，fold_rate 生效，不再直接零力矩释放 */
+                target_pos = (g_gimbal_big_pitch_deploy_enable != 0U)
+                                 ? Gimbal_Clamp(g_gimbal_big_pitch_deploy_pos,
+                                               GIMBAL_PITCH_BIG_MIN_RAD,
+                                               GIMBAL_PITCH_BIG_MAX_RAD)
+                                 : GIMBAL_PITCH_BIG_MIN_RAD;
             }
         }
 

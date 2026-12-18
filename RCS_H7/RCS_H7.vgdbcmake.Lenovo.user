@@ -34,7 +34,7 @@
           <Enabled>false</Enabled>
         </Breakpoint>
         <Plot>false</Plot>
-        <IsCollapsed>false</IsCollapsed>
+        <IsCollapsed>true</IsCollapsed>
         <IsFavorite>false</IsFavorite>
       </LiveVariable>
       <LiveVariable>
@@ -46,7 +46,7 @@
           <Enabled>false</Enabled>
         </Breakpoint>
         <Plot>false</Plot>
-        <IsCollapsed>true</IsCollapsed>
+        <IsCollapsed>false</IsCollapsed>
         <IsFavorite>false</IsFavorite>
       </LiveVariable>
       <LiveVariable>
@@ -78,7 +78,7 @@
       </NestedVariableSettingsCollection>
     </NestedLiveVariables>
     <LiveVariablePreferences>
-      <ViewMode>SpecificVariables</ViewMode>
+      <ViewMode>AllGlobals</ViewMode>
       <FavoritesOnly>false</FavoritesOnly>
     </LiveVariablePreferences>
     <Suggestions />
