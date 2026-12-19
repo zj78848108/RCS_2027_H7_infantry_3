@@ -40,6 +40,7 @@ extern "C" {
         uint8_t rx_buff[64];             // 扩大为64字节
         uint32_t rx_id;
         uint8_t rx_len;
+        uint8_t rx_is_fd;     /* 1: 收到 FDCAN 帧；双板协议只接受经典 CAN（0） */
         // 接收回调函数
         void (*can_module_callback)(struct _ *);
         void *id;

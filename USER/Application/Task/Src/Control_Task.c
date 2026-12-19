@@ -28,6 +28,7 @@
 #include "gimbal.h"
 #include "shoot.h"
 #include "chassis.h"
+#include "board_comm.h"
 #include "MiniPC.h"
 #include <math.h>
 #include <string.h>
@@ -82,10 +83,6 @@ volatile int16_t g_ui_friction_current = 0;
 volatile int16_t g_ui_loader_current = 0;
 
 /* cmd应用包含的模块实例指针和交互信息存储*/
-#ifdef GIMBAL_BOARD // 对双板的兼容,条件编译
-#include "can_comm.h"
-static CANCommInstance *cmd_can_comm; // 双板通信
-#endif
 #ifdef ONE_BOARD
 static Publisher_t *chassis_cmd_pub;   // 底盘控制消息发布者
 static Subscriber_t *chassis_feed_sub; // 底盘反馈信息订阅者
@@ -127,18 +124,6 @@ void RobotCMDInit()
     chassis_cmd_pub = PubRegister("chassis_cmd", sizeof(Chassis_Ctrl_Cmd_s));
     chassis_feed_sub = SubRegister("chassis_feed", sizeof(Chassis_Upload_Data_s));
 #endif // ONE_BOARD
-#ifdef GIMBAL_BOARD
-    CANComm_Init_Config_s comm_conf = {
-        .can_config = {
-            .can_handle = &hcan1,
-            .tx_id = 0x312,
-            .rx_id = 0x311,
-        },
-        .recv_data_len = sizeof(Chassis_Upload_Data_s),
-        .send_data_len = sizeof(Chassis_Ctrl_Cmd_s),
-    };
-    cmd_can_comm = CANCommInit(&comm_conf);
-#endif // GIMBAL_BOARD
     gimbal_cmd_send.pitch = 0;
 
 		// 初始化 WS2812B
@@ -324,6 +309,7 @@ static uint8_t s_dr16_yaw_fold_aligned = 0U;
 static uint8_t s_dr16_yaw_align_cnt = 0U;
 static uint8_t s_dr16_yaw_lock_captured = 0U;
 static float s_dr16_yaw_lock_imu_rad = 0.0f;
+static bool s_linked_rotate = false; /* 本周期实际采样的中上档 */
 static DR16_Ctrl_State_e s_dr16_last_state = DR16_CTRL_OFFLINE;
 static uint8_t s_dr16_last_led_code = 0xFFU;
 /* 折叠挡等待项：bit0 Yaw 归中，bit1 大 Pitch 反馈，bit2 摩擦轮停稳。 */
@@ -488,8 +474,9 @@ static void DR16_ControlSet(void)
         return;
     }
 
-    /* 2. 左拨杆 MID = 云台原地锁姿，摩擦轮快速刹停，拨盘保持使能锁零速，屏蔽摇杆与视觉。 */
-    if (left_sw == DR16_SWITCH_MIDDLE)
+    s_linked_rotate = (left_sw == DR16_SWITCH_MIDDLE && right_sw == DR16_SWITCH_UP);
+    /* 2. 中中、中下 = 云台原地锁姿，摩擦轮快速刹停，拨盘保持使能锁零速，屏蔽摇杆与视觉。 */
+    if (left_sw == DR16_SWITCH_MIDDLE && !s_linked_rotate)
     {
         s_dr16_armed = 1U;
         if (!INS_IsFresh(GIMBAL_IMU_TIMEOUT_MS))
@@ -529,8 +516,8 @@ static void DR16_ControlSet(void)
         return;
     }
 
-    /* 3. 左拨杆 UP：必须先经过开机防误触互锁且 IMU 新鲜 */
-    if ((left_sw != DR16_SWITCH_UP) || (s_dr16_armed == 0U) || !INS_IsFresh(GIMBAL_IMU_TIMEOUT_MS))
+    /* 3. 左拨杆 UP 或中上自旋：必须先经过开机防误触互锁且 IMU 新鲜 */
+    if ((!s_linked_rotate && left_sw != DR16_SWITCH_UP) || (s_dr16_armed == 0U) || !INS_IsFresh(GIMBAL_IMU_TIMEOUT_MS))
     {
         DR16_Ctrl_State_e err_state = (s_dr16_armed == 0U) ? DR16_CTRL_INTERLOCK : DR16_CTRL_ESTOP;
         DR16_SetZeroForceOutputs(1U, err_state);
@@ -558,13 +545,20 @@ static void DR16_ControlSet(void)
         ((uint32_t)(now_ms - shoot_fetch_data.friction_feedback_tick_ms) <= 30U);
     shoot_cmd_send.friction_test_ramp_allowed = 1U;
 
-    if (right_sw == DR16_SWITCH_UP)
+    if (!s_linked_rotate && right_sw == DR16_SWITCH_UP)
     {
         if (friction_test_unfolded)
         {
             shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
         }
-        DR16_SetLoaderJogCommand(rc);
+        /* 从平移切入自瞄时，左杆纵向先回中，避免沿用前进指令点动拨弹。 */
+        static bool jog_ready = false;
+        if (s_dr16_last_state != DR16_CTRL_AUTO_AIM)
+            jog_ready = false;
+        if (DR16_ApplyDeadband(rc->data.channel[3]) == 0)
+            jog_ready = true;
+        if (jog_ready)
+            DR16_SetLoaderJogCommand(rc);
         /* 左上 + 右上：展开且视觉自瞄（反向联锁：大 Pitch 未抬过 0.85 rad 前原地锁死 Yaw 绝不转动） */
         attitude_t *imu = INS_GetOutput();
         s_dr16_yaw_fold_aligned = 0U;
@@ -733,16 +727,16 @@ static void DR16_ControlSet(void)
         last_gimbal_mode = GIMBAL_GYRO_MODE;
         DR16_UpdateStatusLED(DR16_CTRL_MANUAL_FOLD, 0U);
     }
-    else if (right_sw == DR16_SWITCH_MIDDLE)
+    else if (s_linked_rotate || right_sw == DR16_SWITCH_MIDDLE)
     {
-        /* 左上 + 右中：手动展开（反向联锁：大 Pitch 未抬过 0.85 rad 前原地锁死 Yaw 绝不转动） */
+        /* 上中跟随、中上自旋：手动展开（反向联锁：大 Pitch 未抬过 0.85 rad 前原地锁死 Yaw 绝不转动） */
         attitude_t *imu = INS_GetOutput();
         /* 暂不在手动展开挡自动起摩擦轮，台架调试期间避免意外启转 */
         // if (friction_test_unfolded)
         // {
         //     shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
         // }
-        DR16_SetLoaderJogCommand(rc);
+        /* 联动档左杆纵向只控制平移，拨弹保持本周期默认停止。 */
         s_dr16_yaw_fold_aligned = 0U;
         s_dr16_yaw_align_cnt = 0U;
 
@@ -1249,6 +1243,171 @@ static void EmergencyHandler()
 }
 #endif
 
+#if defined(GIMBAL_BOARD)
+static uint8_t s_board_spin_latched = 0U;
+
+#if CONTROL_USE_DR16
+/**
+ * @brief 把既有 H7 云台状态机结果映射成“整车统一模式”：云台各模式 + 新增底盘模式。
+ * @note  只读既有状态，不参与/不改变云台、发射输出；云台模式分类永远跟随原 DR16_ControlSet()。
+ */
+static VehicleMode_e BoardComm_ClassifyVehicleMode(DR16_Ctrl_State_e state, const DR16_Info_t *rc, bool rc_online)
+{
+    if (!rc_online || (rc == NULL))
+    {
+        return VEHICLE_MODE_OFFLINE;
+    }
+    switch (state)
+    {
+        case DR16_CTRL_ESTOP:
+            return VEHICLE_MODE_ESTOP;
+        case DR16_CTRL_INTERLOCK:
+            return VEHICLE_MODE_INTERLOCK;
+        case DR16_CTRL_SAFE_HOLD:
+            if ((rc->data.switch_value[1] == DR16_SWITCH_MIDDLE) &&
+                (rc->data.switch_value[0] == DR16_SWITCH_DOWN))
+            {
+                return VEHICLE_MODE_CHASSIS_DRIVE;
+            }
+            return VEHICLE_MODE_GIMBAL_SAFE_HOLD;
+        case DR16_CTRL_MANUAL_FOLD:
+            return VEHICLE_MODE_GIMBAL_MANUAL_FOLD;
+        case DR16_CTRL_MANUAL_DEPLOY:
+            return s_linked_rotate ? VEHICLE_MODE_LINKED_ROTATE : VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY;
+        case DR16_CTRL_AUTO_AIM:
+            return VEHICLE_MODE_GIMBAL_AUTO_AIM;
+        case DR16_CTRL_OFFLINE:
+        default:
+            return VEHICLE_MODE_OFFLINE;
+    }
+}
+#endif
+
+/**
+ * @brief 采样 DR16 / Yaw / IMU / 大 Pitch，生成底盘指令并通过共享 FDCAN1（同挂 Yaw/拨弹）发送。
+ * @note  安全优先级：离线/急停/非激活档/反馈无效/机械联锁未通过 -> ZERO_FORCE + enable=0。
+ *        上中 FOLLOW，中上 ROTATE；仅中下独立驾驶保留拨轮切换。任何异常都由 F405 再独立校验一次。
+ */
+static void BoardComm_UpdateDriveCommand(void)
+{
+    ChassisCommandInputs_t in;
+    ChassisCommandOutput_t out;
+    memset(&in, 0, sizeof(in));
+    memset(&out, 0, sizeof(out));
+    out.mode = BOARD_CHASSIS_MODE_ZERO_FORCE;
+
+#if CONTROL_USE_DR16
+    const uint32_t now_ms = HAL_GetTick();
+    const DR16_Ctrl_State_e state = g_dr16_ctrl_state;
+    const DR16_Info_t *rc = DR16_GetInfo();
+    const attitude_t *imu = INS_GetOutput();
+
+    const bool rc_online = DR16_IsOnline();
+    /*
+     * 统一模式表（全部 3×3 拨杆组合）：
+     *   左 DOWN（任意右）           -> VEHICLE_MODE_ESTOP              [无控制权]
+     *   左 MID + 右 DOWN            -> VEHICLE_MODE_CHASSIS_DRIVE      [底盘控制权]
+     *   左 MID + 右 MID          -> VEHICLE_MODE_GIMBAL_SAFE_HOLD   [云台锁姿，底盘失能]
+     *   左 UP  + 右 DOWN            -> VEHICLE_MODE_GIMBAL_MANUAL_FOLD [云台手动折叠，底盘失能]
+     *   左 UP  + 右 MID             -> VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY[右杆云台，左杆平移，跟随]
+     *   左 MID + 右 UP              -> VEHICLE_MODE_LINKED_ROTATE      [右杆云台，左杆平移，自旋]
+     *   左 UP  + 右 UP              -> VEHICLE_MODE_GIMBAL_AUTO_AIM    [云台自瞄，底盘失能]
+     * 离线/互锁分别单独归类。云台模式完全沿用原 DR16_ControlSet()；新增底盘模式叠加在原
+     * SAFE_HOLD 组合“左 MID + 右 DOWN”上，该组合下原代码本来就只做云台锁姿、不拨弹。
+     * g_vehicle_control_mode / g_vehicle_control_owner 可在调试器 Watch 当前模式与控制权。
+     */
+    const VehicleMode_e vehicle_mode = BoardComm_ClassifyVehicleMode(state, rc, rc_online);
+    g_vehicle_control_mode = (uint8_t)vehicle_mode;
+    g_vehicle_control_owner = (uint8_t)ChassisCommand_GetVehicleOwner(vehicle_mode);
+    const bool linked = (g_vehicle_control_owner == VEHICLE_OWNER_LINKED);
+    const bool gimbal_ready = (linked || vehicle_mode == VEHICLE_MODE_CHASSIS_DRIVE) &&
+        rc_online && gimbal_enabled && (rc != NULL);
+    const bool auto_aim = false;
+    const bool rc_estop = (state == DR16_CTRL_ESTOP);
+
+    const bool imu_valid = INS_IsFresh(GIMBAL_IMU_TIMEOUT_MS) && (imu != NULL) &&
+        isfinite(imu->Gyro[IMU_GYRO_INDEX_YAW]);
+
+    const bool yaw_valid = (yaw_dm_motor != NULL) &&
+        (yaw_dm_motor->Data.rx_count > 0U) &&
+        (yaw_dm_motor->Data.State == 1U) &&
+        ((uint32_t)(now_ms - yaw_dm_motor->Data.last_rx_ms) <= BOARD_YAW_FEEDBACK_TIMEOUT_MS) &&
+        isfinite(yaw_dm_motor->Data.Position) && isfinite(yaw_dm_motor->Data.Velocity);
+
+    const bool big_pos_ok = (pitch_big_dm_motor != NULL) &&
+        (pitch_big_dm_motor->Data.rx_count > 0U) &&
+        (pitch_big_dm_motor->Data.State == 1U) &&
+        ((uint32_t)(now_ms - pitch_big_dm_motor->Data.last_rx_ms) <= BOARD_BIG_PITCH_FEEDBACK_TIMEOUT_MS) &&
+        isfinite(pitch_big_dm_motor->Data.Position);
+    const bool interlock_ok = big_pos_ok &&
+        (pitch_big_dm_motor->Data.Position >= GIMBAL_PITCH_BIG_YAW_UNLOCK_RAD);
+
+    float yaw_offset_rad = 0.0f;
+    float yaw_rel_speed_rad_s = 0.0f;
+    float yaw_imu_speed_rad_s = 0.0f;
+    float yaw_sign = g_board_yaw_sign;
+    if (!isfinite(yaw_sign) || yaw_sign == 0.0f)
+    {
+        yaw_sign = 1.0f;
+    }
+    const float yaw_zero_rad = g_board_yaw_zero_rad;
+    if (yaw_valid)
+    {
+        yaw_offset_rad = Control_WrapAngleDiffRad(yaw_sign * (yaw_dm_motor->Data.Position - yaw_zero_rad));
+        yaw_rel_speed_rad_s = yaw_sign * yaw_dm_motor->Data.Velocity;
+    }
+    if (imu_valid)
+    {
+        yaw_imu_speed_rad_s = imu->Gyro[IMU_GYRO_INDEX_YAW] * DegreesToRadians;
+    }
+
+    int16_t wheel = 0;
+    if (rc != NULL)
+    {
+        in.left_x = rc->data.channel[2]; /* 左摇杆横向：右为正 */
+        in.left_y = rc->data.channel[3]; /* 左摇杆纵向：上为正 */
+        in.right_x = rc->data.channel[0]; /* 右摇杆横向：底盘模式内手动旋转 */
+        in.raw_ch[0] = rc->data.channel[0]; /* 0x316 原样上报：右横 */
+        in.raw_ch[1] = rc->data.channel[1]; /* 右纵（向上为正） */
+        in.raw_ch[2] = rc->data.channel[2]; /* 左横（向右为正） */
+        in.raw_ch[3] = rc->data.channel[3]; /* 左纵（向上为正） */
+        wheel = rc->data.channel[4];     /* 拨轮：滞回触发小陀螺 */
+    }
+
+    in.rc_online = rc_online ? 1U : 0U;
+    in.rc_estop = rc_estop ? 1U : 0U;
+    in.linked = linked ? 1U : 0U;
+    in.gimbal_ready = gimbal_ready ? 1U : 0U;
+    in.auto_aim = auto_aim ? 1U : 0U;
+    in.yaw_valid = yaw_valid ? 1U : 0U;
+    in.imu_valid = imu_valid ? 1U : 0U;
+    in.interlock_ok = interlock_ok ? 1U : 0U;
+    in.yaw_offset_rad = yaw_offset_rad;
+    in.yaw_rel_speed_rad_s = yaw_rel_speed_rad_s;
+    in.yaw_imu_speed_rad_s = yaw_imu_speed_rad_s;
+
+    const uint8_t spin_active = (!linked && rc_online && gimbal_ready && !rc_estop &&
+                                 imu_valid && yaw_valid && interlock_ok) ? 1U : 0U;
+    s_board_spin_latched = ChassisCommand_UpdateSpinLatch(s_board_spin_latched, wheel, spin_active);
+    in.spin_request = linked ? (vehicle_mode == VEHICLE_MODE_LINKED_ROTATE) : s_board_spin_latched;
+
+    if (!BoardComm_IsFeedbackOnline(now_ms, 100U))
+    {
+        /* F405 状态心跳丢失时只记录（diag）；底盘是否运动由 F405 自己的独立保护决定。 */
+        g_board_comm_diag.tx_inhibit_count++;
+    }
+
+    ChassisCommand_Build(&in, &out);
+    BoardComm_SendCommand(&out);
+#else
+    s_board_spin_latched = 0U;
+    g_vehicle_control_mode = VEHICLE_MODE_OFFLINE;
+    g_vehicle_control_owner = VEHICLE_OWNER_NONE;
+    BoardComm_SendCommand(NULL);
+#endif
+}
+#endif /* GIMBAL_BOARD */
+
 /* 机器人核心控制任务,200Hz频率运行(必须高于视觉发送频率) */
 void Control_Task(void const * argument)
 {
@@ -1264,9 +1423,6 @@ void Control_Task(void const * argument)
 #ifdef ONE_BOARD
 //	    SubGetMessage(chassis_feed_sub, (void *)&chassis_fetch_data);
 #endif // ONE_BOARD
-#ifdef GIMBAL_BOARD
-	    chassis_fetch_data = *(Chassis_Upload_Data_s *)CANCommGet(cmd_can_comm);
-#endif // GIMBAL_BOARD
 	     SubGetMessage(shoot_feed_sub, &shoot_fetch_data);
 	     SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
          g_ui_pitch_deg = gimbal_fetch_data.gimbal_imu_data.PitchRad / DegreesToRadians;
@@ -1297,15 +1453,15 @@ void Control_Task(void const * argument)
 	    EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况
 #endif
 
+#if defined(GIMBAL_BOARD)
+	    BoardComm_UpdateDriveCommand();
+#endif
 
 	    // 推送消息,双板通信,视觉通信等
 	    // 其他应用所需的控制数据在remotecontrolsetmode和mousekeysetmode中完成设置
 #ifdef ONE_BOARD
 	    // PubPushMessage(chassis_cmd_pub, (void *)&chassis_cmd_send);
 #endif // ONE_BOARD
-#ifdef GIMBAL_BOARD
-	    CANCommSend(cmd_can_comm, (void *)&chassis_cmd_send);
-#endif // GIMBAL_BOARD
 #if CONTROL_USE_DR16
 	     shoot_cmd_send.loader_rc_estop = gimbal_cmd_send.rc_estop;
 	     shoot_cmd_send.loader_dm_active = (gimbal_cmd_send.gimbal_mode != GIMBAL_ZERO_FORCE) ? 1U : 0U;

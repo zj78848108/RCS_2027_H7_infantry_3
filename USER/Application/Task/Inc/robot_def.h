@@ -13,9 +13,9 @@
 #define ROBOT_DEF_H
 
 /* 开发板类型定义,烧录时注意不要弄错对应功能;修改定义后需要重新编译,只能存在一个定义! */
-#define ONE_BOARD // 单板控制整车
+// #define ONE_BOARD // 单板控制整车
 // #define CHASSIS_BOARD //底盘板
-// #define GIMBAL_BOARD  //云台板
+#define GIMBAL_BOARD  //云台板：H7 负责云台/发射/整车模式，F405 Jelly 负责舵轮底盘
 
 /* 只保留板型和整机状态；模式、命令、反馈及参数由各模块头文件维护。 */
 

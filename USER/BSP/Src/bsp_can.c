@@ -191,10 +191,16 @@ static void CANFIFOxCallback(FDCAN_HandleTypeDef *_hcan, uint32_t fifox)
                 {
                     if (can_instance[i]->can_module_callback != NULL)
                     {
-                        // 转换长度枚举为实际字节数
-                        uint8_t real_len = 8 ;
+                        // 经典 CAN 的 DataLength 枚举 0..8 即字节数；FD 帧长度仅按 8 字节缓冲截取。
+                        uint8_t real_len = 8U;
+                        if (rxconf.FDFormat == FDCAN_CLASSIC_CAN && rxconf.DataLength <= FDCAN_DLC_BYTES_8)
+                        {
+                            real_len = (uint8_t)rxconf.DataLength;
+                        }
                         can_instance[i]->rx_len = real_len;
+                        can_instance[i]->rx_is_fd = (rxconf.FDFormat == FDCAN_CLASSIC_CAN) ? 0U : 1U;
                         // 拷贝数据
+                        memset(can_instance[i]->rx_buff, 0, 8U);
                         memcpy(can_instance[i]->rx_buff, can_rx_buff, real_len);
                         // 回调
                         can_instance[i]->can_module_callback(can_instance[i]);

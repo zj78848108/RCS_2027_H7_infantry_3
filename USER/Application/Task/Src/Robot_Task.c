@@ -20,6 +20,7 @@
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
 #include "gimbal.h"
 #include "shoot.h"
+#include "board_comm.h"
 //#include "robot_cmd.h"
 #endif
 
@@ -32,6 +33,10 @@ void RobotInit()
 
         GimbalInit();
         ShootInit();
+#ifdef GIMBAL_BOARD
+        /* 注册共享 FDCAN1（Yaw/拨弹同总线）的 0x311/0x315 接收过滤器；CANServiceInit() 之后才会启动外设。 */
+        BoardCommInit();
+#endif
 
 #endif
 
