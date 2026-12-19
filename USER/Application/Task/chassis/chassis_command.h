@@ -14,23 +14,24 @@
  */
 typedef enum
 {
-    VEHICLE_MODE_OFFLINE = 0,             /* DR16 离线：云台/发射/底盘全部安全 */
-    VEHICLE_MODE_ESTOP = 1,               /* 左拨杆 DOWN（或云台保护触发）：急停失能 */
-    VEHICLE_MODE_INTERLOCK = 2,           /* 开机互锁：左 UP 但尚未经过安全档解锁 */
-    VEHICLE_MODE_GIMBAL_SAFE_HOLD = 3,    /* 左 MID + 右 MID：原云台安全锁姿，底盘失能 */
-    VEHICLE_MODE_GIMBAL_MANUAL_FOLD = 4,  /* 左 UP + 右 DOWN：原手动折叠模式，底盘失能 */
-    VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY = 5,/* 左 UP + 右 MID：手动云台联动底盘跟随 */
-    VEHICLE_MODE_GIMBAL_AUTO_AIM = 6,     /* 左 UP + 右 UP：原视觉自瞄模式，底盘失能 */
-    VEHICLE_MODE_CHASSIS_DRIVE = 7,       /* 左 MID + 右 DOWN：新增底盘控制模式，云台仍按原 SAFE_HOLD 锁姿 */
-    VEHICLE_MODE_LINKED_ROTATE = 8 /* 左 MID + 右 UP：手动云台 + 小陀螺 */
+    VEHICLE_MODE_OFFLINE = 0,               /* DR16 离线：云台/发射/底盘全部安全失能 */
+    VEHICLE_MODE_ESTOP = 1,                 /* 左拨杆 DOWN（或云台保护触发）：急停失能 */
+    VEHICLE_MODE_INTERLOCK = 2,             /* 开机互锁：尚未经过安全档解锁 */
+    VEHICLE_MODE_GIMBAL_SAFE_HOLD = 3,      /* 左 MID + 右 MID：安全锁姿待命（解锁档），底盘失能 */
+    VEHICLE_MODE_GIMBAL_MANUAL_FOLD = 4,    /* 左 MID + 右 DOWN：大 Pitch 折叠趴下 + 车体系底盘驾驶 */
+    VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY = 5,  /* 左 MID + 右 UP：手动云台 + 底盘 FOLLOW */
+    VEHICLE_MODE_GIMBAL_AUTO_AIM = 6,       /* 左 UP + 右 UP：视觉自瞄 + 自动摩擦轮 + 拨轮拨弹 + FOLLOW */
+    VEHICLE_MODE_CHASSIS_DRIVE = 7,         /* 左 UP + 右 DOWN：云台底盘互不干扰独立测试 (NO_FOLLOW 仅平移) */
+    VEHICLE_MODE_LINKED_ROTATE = 8,         /* 左 MID + 右 UP + 按住拨轮：手动云台 + 小陀螺 */
+    VEHICLE_MODE_GIMBAL_FRICTION_DEPLOY = 9 /* 左 UP + 右 MID：手动云台 + 自动摩擦轮 + 拨轮拨弹 + FOLLOW */
 } VehicleMode_e;
 
 typedef enum
 {
     VEHICLE_OWNER_NONE = 0,   /* 离线/急停/互锁，无控制权 */
-    VEHICLE_OWNER_GIMBAL = 1, /* 云台控制模式：摇杆/视觉服务云台，底盘零输出 */
-    VEHICLE_OWNER_CHASSIS = 2, /* 底盘控制模式：双摇杆/拨轮服务底盘，云台按原 SAFE_HOLD 锁姿 */
-    VEHICLE_OWNER_LINKED = 3 /* 左杆底盘，右杆云台 */
+    VEHICLE_OWNER_GIMBAL = 1, /* 云台安全锁姿：底盘零输出 */
+    VEHICLE_OWNER_CHASSIS = 2, /* 折叠趴下车体系底盘驾驶：右横控底盘旋转 */
+    VEHICLE_OWNER_LINKED = 3 /* 联动/独立测试：左杆底盘，右杆(或视觉)云台 */
 } VehicleControlOwner_e;
 
 /** @brief 模式 -> 当前控制权归属（纯函数，便于调试显示与测试）。 */
@@ -40,8 +41,10 @@ typedef struct
 {
     uint8_t rc_online;      /* DR16 在线 */
     uint8_t rc_estop;       /* 左拨杆急停档 */
-    uint8_t gimbal_ready;   /* 独立驾驶或手动云台联动档已就绪 */
-    uint8_t linked; /* 联动时右杆只控制云台 */
+    uint8_t gimbal_ready;   /* 当前模式允许底盘准备输出 */
+    uint8_t linked;         /* 联动/独立测试时右杆不解释为底盘旋转 */
+    uint8_t body_debug;     /* 1: 车体系驾驶模式 (折叠趴下行驶，right_x 控 wz) */
+    uint8_t no_follow;      /* 1: NO_FOLLOW 纯平移测试模式 (wz=0) */
     uint8_t auto_aim;       /* 左上 + 右上自瞄档 */
     uint8_t spin_request;   /* 联动自旋档，或独立驾驶档的拨轮请求 */
     uint8_t yaw_valid;      /* Yaw 电机反馈新鲜有效 */

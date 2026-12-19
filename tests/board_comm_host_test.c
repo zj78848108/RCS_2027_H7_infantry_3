@@ -174,13 +174,16 @@ static void TestSpinLatchHysteresis(void)
 
 static void TestUnifiedVehicleModeOwnership(void)
 {
-    /* 云台控制模式：原 H7 模式，全部归云台控制权；底盘在这些模式下保持零输出。 */
+    /* 安全锁姿待命：归云台控制权，底盘零输出。 */
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_SAFE_HOLD) == VEHICLE_OWNER_GIMBAL);
-    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_MANUAL_FOLD) == VEHICLE_OWNER_GIMBAL);
+    /* 折叠趴下车体系底盘驾驶：归底盘控制权，允许右摇杆横向旋转。 */
+    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_MANUAL_FOLD) == VEHICLE_OWNER_CHASSIS);
+    /* 联动及独立测试档：左杆底盘、右杆(或视觉)云台。 */
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY) == VEHICLE_OWNER_LINKED);
-    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_AUTO_AIM) == VEHICLE_OWNER_GIMBAL);
-    /* 新增底盘控制模式：控制权归底盘。 */
-    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_CHASSIS_DRIVE) == VEHICLE_OWNER_CHASSIS);
+    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_LINKED_ROTATE) == VEHICLE_OWNER_LINKED);
+    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_FRICTION_DEPLOY) == VEHICLE_OWNER_LINKED);
+    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_GIMBAL_AUTO_AIM) == VEHICLE_OWNER_LINKED);
+    CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_CHASSIS_DRIVE) == VEHICLE_OWNER_LINKED);
     /* 离线/急停/开机互锁：无控制权。 */
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_OFFLINE) == VEHICLE_OWNER_NONE);
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_ESTOP) == VEHICLE_OWNER_NONE);
@@ -312,6 +315,33 @@ static void TestLinkedDrive(void)
     in.rc_estop = 1;
     ChassisCommand_Build(&in, &out);
     CHECK(out.estop && !out.enable && out.mode == BOARD_CHASSIS_MODE_ZERO_FORCE);
+
+    /* f. 折叠趴下车体系驾驶：BODY_DEBUG 且 right_x 控 wz。 */
+    in = ValidInputs();
+    in.body_debug = 1U;
+    in.left_y = 330;
+    in.right_x = 330;
+    in.yaw_valid = 0U;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.mode == BOARD_CHASSIS_MODE_BODY_DEBUG);
+    CHECK(Near(out.vx_mm_s, 500.0f, 0.01f));
+    CHECK(Near(out.wz_rad_s, -1.5f, 0.001f));
+    CHECK(out.enable == 0U); /* 仍需 yaw_valid && imu_valid && interlock_ok */
+    in.yaw_valid = 1U;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.enable == 1U);
+
+    /* c. 云台底盘独立测试：NO_FOLLOW 纯平移 (wz=0)，就算推右杆也不旋转底盘。 */
+    in = ValidInputs();
+    in.linked = 1U;
+    in.no_follow = 1U;
+    in.left_x = -330;
+    in.right_x = 660;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.linked == 1U && out.enable == 1U);
+    CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
+    CHECK(Near(out.vy_mm_s, 500.0f, 0.01f));
+    CHECK(out.wz_rad_s == 0.0f);
 }
 
 int main(void)

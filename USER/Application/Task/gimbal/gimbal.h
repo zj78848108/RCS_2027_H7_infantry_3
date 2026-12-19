@@ -258,6 +258,8 @@ extern volatile float g_gimbal_yaw_coulomb_ff_nm;         /* Yaw 滑环库仑摩
 extern volatile float g_gimbal_yaw_viscous_ff;            /* Yaw 粘滞阻尼前馈系数 Kv (N*m/(rad/s), 默认 0.0) */
 extern volatile float g_gimbal_yaw_fric_vel_th_ds;        /* Yaw 库仑摩擦 tanh 平滑过渡角速度阈值 (deg/s, 默认 8.0) */
 extern volatile uint8_t g_gimbal_yaw_settle_bleed_en;     /* Yaw 停稳进入误差带后柔和泄放残余积分防抖动 (默认 1) */
+extern volatile float g_gimbal_yaw_enc_lock_kp;           /* 折叠趴下编码器锁角 MIT Kp (默认 15.0) */
+extern volatile float g_gimbal_yaw_enc_lock_kd;           /* 折叠趴下编码器锁角 MIT Kd (默认 2.0) */
 extern Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg;
 
 /* 大 Pitch 展开并顶紧竖直机械限位调试入口（默认 0 锁零力矩） */

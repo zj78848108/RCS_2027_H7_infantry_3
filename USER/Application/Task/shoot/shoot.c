@@ -26,6 +26,8 @@
 #define LOADER_JOG_STALL_SPEED_RAD_S 2.0f
 #define LOADER_JOG_STALL_TORQUE_NM 1.5f
 #define LOADER_JOG_STALL_TIME_MS 500U
+#define LOADER_JOG_UNJAM_REVERSE_VEL_RAD_S 3.0f /* 堵转自动反转退弹速度 (+vel, 与 SUPPLY 一致) */
+#define LOADER_JOG_UNJAM_REVERSE_TIME_MS 200U /* 堵转自动反转退弹持续时间 (ms) */
 
 /* 当前实物为与 Yaw 共用 FDCAN1 的 DM4310，旧 DJI 拨盘路径禁用。 */
 #define LOADER_LEGACY_M2006_ENABLE 0
@@ -35,11 +37,13 @@ DJIMotorInstance *friction_l, *friction_r;
 #if !LOADER_LEGACY_M2006_ENABLE
 static DM_Motor_Info_Typedef *loader_dm_motor;
 static volatile uint8_t loader_jog_stall_latched;
-static uint8_t loader_jog_stall_mask; /* bit0: 正转拨弹(-vel)堵转锁存; bit1: 反转退弹(+vel)堵转锁存 */
+static uint8_t loader_jog_stall_mask; /* bit1: 反转退弹(+vel)堵转锁存; 正转堵转优先触发自动反转 */
 static uint8_t loader_jog_ready;
 static uint8_t loader_jog_stall_timing;
 static int8_t loader_jog_stall_dir;
 static uint32_t loader_jog_stall_since_ms;
+static uint8_t loader_jog_reversing;
+static uint32_t loader_jog_reverse_since_ms;
 #endif
 // static servo_instance *lid; 需要增加弹舱盖
 
@@ -89,6 +93,8 @@ void Shoot_RequestLoaderClearError(void)
     loader_jog_stall_latched = 0U;
     loader_jog_stall_timing = 0U;
     loader_jog_stall_dir = 0;
+    loader_jog_reversing = 0U;
+    loader_jog_reverse_since_ms = 0U;
 #endif
 }
 
@@ -98,6 +104,7 @@ static void LoaderStopVelocityOnly(void)
     DM_Motor_Set_Velocity_Target(loader_dm_motor, 0.0f);
     loader_jog_stall_timing = 0U;
     loader_jog_stall_dir = 0;
+    loader_jog_reversing = 0U;
 }
 
 static void LoaderUpdateManualJog(void)
@@ -181,6 +188,29 @@ static void LoaderUpdateManualJog(void)
         return;
     }
 
+    /* 正转堵转后进入自动反转退弹阶段：固定 +3.0 rad/s 反转 200ms，期间也检测反转自身是否卡死 */
+    if (loader_jog_reversing != 0U)
+    {
+        if (!is_forward_feed)
+        {
+            /* 操作手主动切回手动反转时，退出自动反转状态机并直接执行手动反转 */
+            loader_jog_reversing = 0U;
+            loader_jog_stall_timing = 0U;
+            loader_jog_stall_dir = 0;
+        }
+        else if ((uint32_t)(now_ms - loader_jog_reverse_since_ms) < LOADER_JOG_UNJAM_REVERSE_TIME_MS)
+        {
+            DM_Motor_Set_Velocity_Target(loader_dm_motor, LOADER_JOG_UNJAM_REVERSE_VEL_RAD_S);
+            return;
+        }
+        else
+        {
+            loader_jog_reversing = 0U;
+            loader_jog_stall_timing = 0U;
+            loader_jog_stall_dir = 0;
+        }
+    }
+
     if (fabsf(loader_dm_motor->Data.Velocity) < LOADER_JOG_STALL_SPEED_RAD_S &&
         fabsf(loader_dm_motor->Data.Torque) > LOADER_JOG_STALL_TORQUE_NM)
     {
@@ -192,6 +222,17 @@ static void LoaderUpdateManualJog(void)
         }
         else if ((uint32_t)(now_ms - loader_jog_stall_since_ms) >= LOADER_JOG_STALL_TIME_MS)
         {
+            if (is_forward_feed)
+            {
+                /* 正转拨弹堵转：触发自动反转退弹，不锁死正转 */
+                loader_jog_reversing = 1U;
+                loader_jog_reverse_since_ms = now_ms;
+                loader_jog_stall_timing = 0U;
+                loader_jog_stall_dir = 0;
+                DM_Motor_Set_Velocity_Target(loader_dm_motor, LOADER_JOG_UNJAM_REVERSE_VEL_RAD_S);
+                return;
+            }
+            /* 手动反转退弹自身也持续堵转 500ms：安全锁存反转方向并停转 */
             loader_jog_stall_mask |= dir_bit;
             loader_jog_stall_latched = (loader_jog_stall_mask != 0U) ? 1U : 0U;
             LoaderStopVelocityOnly();

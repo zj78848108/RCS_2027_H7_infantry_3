@@ -79,6 +79,8 @@ volatile float g_gimbal_yaw_coulomb_ff_nm = 0.09f;
 volatile float g_gimbal_yaw_viscous_ff = 0.0f;
 volatile float g_gimbal_yaw_fric_vel_th_ds = 8.0f;
 volatile uint8_t g_gimbal_yaw_settle_bleed_en = 1U;
+volatile float g_gimbal_yaw_enc_lock_kp = 15.0f;
+volatile float g_gimbal_yaw_enc_lock_kd = 2.0f;
 Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg = {0};
 volatile float yaw_motor_vel_deg_s = 0.0f; /* Live Watch：Yaw 电机反馈角速度 (°/s) */
 
@@ -301,6 +303,28 @@ static void Gimbal_UpdateSmallPitchLock(uint8_t enable_requested)
         g_gimbal_pitch_dbg.lock_active = 0U;
         g_gimbal_pitch_dbg.speed_only_active = 0U;
     }
+    else if (gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE)
+    {
+        /* 折叠趴下模式：脱离 IMU 闭环，直接使用达妙 MIT 模式锁死电机编码器位置，跟随底盘同步旋转 */
+        s_yaw_was_active = 0U;
+        s_yaw_last_test_mode = 0xFFU;
+        float enc_target = isfinite(gimbal_cmd_recv.yaw) ? gimbal_cmd_recv.yaw : motor_pos;
+        float lock_kp = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f);
+        float lock_kd = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kd, 0.0f, 5.0f);
+        DM_Motor_Set_Speed_Only_Target(yaw_dm_motor, 0U, 0.0f);
+        DM_Motor_Set_ClosedLoop_Enable(yaw_dm_motor, 0U);
+        DM_Motor_Set_Target_Feedforward(yaw_dm_motor, 0.0f, 0.0f);
+        DM_Motor_Set_MIT_Target(yaw_dm_motor, enc_target, 0.0f, lock_kp, lock_kd, 0.0f);
+        g_gimbal_yaw_dbg.target_deg = enc_target * RadiansToDegrees;
+        g_gimbal_yaw_dbg.err_deg = (enc_target - motor_pos) * RadiansToDegrees;
+        g_gimbal_yaw_dbg.vel_ff_deg_s = 0.0f;
+        g_gimbal_yaw_dbg.acc_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.fric_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.total_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.test_mode_active = 0U;
+        g_gimbal_yaw_dbg.lock_active = 1U;
+        g_gimbal_yaw_dbg.speed_only_active = 0U;
+    }
     else if (!imu_fresh)
     {
         /* IMU 掉线时关闭串级 PID 并切入原生阻尼零速保护，防止失控 */
@@ -520,6 +544,28 @@ static void Gimbal_UpdateYawLock(uint8_t enable_requested)
         g_gimbal_yaw_dbg.total_ff_nm = 0.0f;
         g_gimbal_yaw_dbg.test_mode_active = 0U;
         g_gimbal_yaw_dbg.lock_active = 0U;
+        g_gimbal_yaw_dbg.speed_only_active = 0U;
+    }
+    else if (gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE)
+    {
+        /* 折叠趴下模式：脱离 IMU 闭环，直接使用达妙 MIT 模式锁死电机编码器位置，跟随底盘同步旋转 */
+        s_yaw_was_active = 0U;
+        s_yaw_last_test_mode = 0xFFU;
+        float enc_target = isfinite(gimbal_cmd_recv.yaw) ? gimbal_cmd_recv.yaw : motor_pos;
+        float lock_kp = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f);
+        float lock_kd = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kd, 0.0f, 5.0f);
+        DM_Motor_Set_Speed_Only_Target(yaw_dm_motor, 0U, 0.0f);
+        DM_Motor_Set_ClosedLoop_Enable(yaw_dm_motor, 0U);
+        DM_Motor_Set_Target_Feedforward(yaw_dm_motor, 0.0f, 0.0f);
+        DM_Motor_Set_MIT_Target(yaw_dm_motor, enc_target, 0.0f, lock_kp, lock_kd, 0.0f);
+        g_gimbal_yaw_dbg.target_deg = enc_target * RadiansToDegrees;
+        g_gimbal_yaw_dbg.err_deg = (enc_target - motor_pos) * RadiansToDegrees;
+        g_gimbal_yaw_dbg.vel_ff_deg_s = 0.0f;
+        g_gimbal_yaw_dbg.acc_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.fric_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.total_ff_nm = 0.0f;
+        g_gimbal_yaw_dbg.test_mode_active = 0U;
+        g_gimbal_yaw_dbg.lock_active = 1U;
         g_gimbal_yaw_dbg.speed_only_active = 0U;
     }
     else if (!imu_fresh)

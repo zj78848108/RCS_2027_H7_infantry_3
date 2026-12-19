@@ -45,14 +45,15 @@ VehicleControlOwner_e ChassisCommand_GetVehicleOwner(VehicleMode_e mode)
     switch (mode)
     {
         case VEHICLE_MODE_GIMBAL_SAFE_HOLD:
-        case VEHICLE_MODE_GIMBAL_MANUAL_FOLD:
-        case VEHICLE_MODE_GIMBAL_AUTO_AIM:
             return VEHICLE_OWNER_GIMBAL;
+        case VEHICLE_MODE_GIMBAL_MANUAL_FOLD:
+            return VEHICLE_OWNER_CHASSIS;
         case VEHICLE_MODE_LINKED_ROTATE:
         case VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY:
-            return VEHICLE_OWNER_LINKED;
+        case VEHICLE_MODE_GIMBAL_FRICTION_DEPLOY:
+        case VEHICLE_MODE_GIMBAL_AUTO_AIM:
         case VEHICLE_MODE_CHASSIS_DRIVE:
-            return VEHICLE_OWNER_CHASSIS;
+            return VEHICLE_OWNER_LINKED;
         default:
             return VEHICLE_OWNER_NONE;
     }
@@ -95,12 +96,24 @@ void ChassisCommand_Build(const ChassisCommandInputs_t *in, ChassisCommandOutput
      * 先按遥控器输入生成“请求值”，便于台架在电机/IMU/Yaw 尚未就绪时仍能从 F405 的
      * g_board_comm_rx.remote_* 读出摇杆对应的控制量；是否允许真正运动由下面的 enable 决定。
      */
-    result.vx_mm_s = y * BOARD_CHASSIS_MAX_LINEAR_MM_S;   /* 摇杆向上为正 -> 云台前方 */
+    result.vx_mm_s = y * BOARD_CHASSIS_MAX_LINEAR_MM_S;   /* 摇杆向上为正 -> 云台/车体前方 */
     result.vy_mm_s = -x * BOARD_CHASSIS_MAX_LINEAR_MM_S;  /* 摇杆向右为正 -> 底盘右移，vy 为负 */
 
     const float rotate = ChassisCommand_ClampStick(in->right_x) / BOARD_CHASSIS_STICK_FULL_SCALE;
 
-    if (in->spin_request != 0U)
+    if (in->body_debug != 0U)
+    {
+        /* 折叠趴下模式：车体系控制，右摇杆横向控底盘旋转，不依赖 FOLLOW PID。 */
+        result.mode = BOARD_CHASSIS_MODE_BODY_DEBUG;
+        result.wz_rad_s = -rotate * BOARD_CHASSIS_MANUAL_WZ_RAD_S;
+    }
+    else if (in->no_follow != 0U)
+    {
+        /* 云台底盘独立测试模式：NO_FOLLOW 纯云台系平移，不主动旋转底盘。 */
+        result.mode = BOARD_CHASSIS_MODE_NO_FOLLOW;
+        result.wz_rad_s = 0.0f;
+    }
+    else if (in->spin_request != 0U)
     {
         result.mode = BOARD_CHASSIS_MODE_ROTATE;
         result.wz_rad_s = BOARD_CHASSIS_SPIN_WZ_RAD_S;
