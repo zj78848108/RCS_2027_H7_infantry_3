@@ -104,8 +104,10 @@ void start_task(void* pvParameters)
 		(UBaseType_t)UISEND_TASK_PRIO,
 		(TaskHandle_t*)&UiSendTask_Handler);
 
+  taskEXIT_CRITICAL();            // 退出临界区
+  can1.StartRx();                 // 任务全部就绪后再开启 CAN1/CAN2 接收中断，避免启动阶段 FIFO0 溢出
+  can2.StartRx();
   vTaskDelete(StartTask_Handler); // 删除启动任务
-	taskEXIT_CRITICAL();            // 退出临界区
 }
 int CNT = 0;
 int CNT_1 = 0;

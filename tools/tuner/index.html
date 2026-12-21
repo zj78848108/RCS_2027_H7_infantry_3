@@ -106,6 +106,7 @@
     background: var(--panel2);
   }
   .entry-card.pitch:hover { border-color: var(--accent2); }
+  .entry-card.friction:hover { border-color: var(--amber); }
   .entry-head {
     display: flex;
     align-items: center;
@@ -123,10 +124,12 @@
   }
   .badge.yaw { color: var(--accent); border-color: rgba(56,189,248,0.45); }
   .badge.pitch { color: var(--accent2); border-color: rgba(34,197,94,0.45); }
+  .badge.friction { color: var(--amber); border-color: rgba(245,158,11,0.45); }
   .entry-desc { color: var(--muted); line-height: 1.55; font-size: 12px; }
   .entry-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 4px; }
   .entry-go { font-weight: 700; font-size: 13px; color: var(--accent); }
   .entry-card.pitch .entry-go { color: var(--accent2); }
+  .entry-card.friction .entry-go { color: var(--amber); }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -178,7 +181,7 @@
     </div>
     <div class="spacer"></div>
     <span class="pill"><span id="dotConn" class="dot"></span><span id="lblConn">未连接</span></span>
-    <span class="pill">活跃页: Yaw <b id="cntYaw">0</b> / Pitch <b id="cntPitch">0</b></span>
+    <span class="pill">活跃页: Yaw <b id="cntYaw">0</b> / Pitch <b id="cntPitch">0</b> / 摩擦轮 <b id="cntFriction">0</b></span>
     <button id="btnEstop" class="danger">急停 E-STOP</button>
   </div>
 
@@ -213,6 +216,19 @@
           <span id="metaPitchHz">0 Hz</span>
         </div>
         <div class="entry-go">进入小 Pitch 调参页 →</div>
+      </a>
+
+      <a class="entry-card friction" href="/friction">
+        <div class="entry-head">
+          <span class="entry-title">摩擦轮调参</span>
+          <span class="badge friction">/friction</span>
+        </div>
+        <p class="entry-desc">双 M3508 / C620 摩擦轮在线调参：目标转速与加减速斜坡、双速阶跃自动激励、双轮同步速度环/电流环 PID、Kv/Kc/Ka 前馈补偿、13 个波形通道、快照叠图及 shoot.c 代码导出。</p>
+        <div class="entry-meta">
+          <span id="metaFricSym">符号检查中…</span>
+          <span id="metaFricHz">0 Hz</span>
+        </div>
+        <div class="entry-go">进入摩擦轮调参页 →</div>
       </a>
     </section>
 
@@ -268,25 +284,33 @@ function updateUIState(st) {
   const cc = st.clientCounts || {};
   document.getElementById('cntYaw').textContent = cc.yaw || 0;
   document.getElementById('cntPitch').textContent = cc.pitch || 0;
+  document.getElementById('cntFriction').textContent = cc.friction || 0;
 
   const mc = st.missingCounts || {};
   const yawMiss = mc.yaw ?? 0;
   const pitchMiss = mc.pitch ?? 0;
+  const fricMiss = mc.friction ?? 0;
   const yawEl = document.getElementById('metaYawSym');
   const pitchEl = document.getElementById('metaPitchSym');
+  const fricEl = document.getElementById('metaFricSym');
   if (!st.elfPath && !st.mockMode) {
     yawEl.textContent = '未找到 ELF';
     pitchEl.textContent = '未找到 ELF';
+    fricEl.textContent = '未找到 ELF';
     yawEl.style.color = 'var(--amber)';
     pitchEl.style.color = 'var(--amber)';
+    fricEl.style.color = 'var(--amber)';
   } else {
     yawEl.textContent = yawMiss > 0 ? `缺 ${yawMiss} 个符号` : '符号完整';
     pitchEl.textContent = pitchMiss > 0 ? `缺 ${pitchMiss} 个符号` : '符号完整';
+    fricEl.textContent = fricMiss > 0 ? `缺 ${fricMiss} 个符号` : '符号完整';
     yawEl.style.color = yawMiss > 0 ? 'var(--amber)' : 'var(--accent2)';
     pitchEl.style.color = pitchMiss > 0 ? 'var(--amber)' : 'var(--accent2)';
+    fricEl.style.color = fricMiss > 0 ? 'var(--amber)' : 'var(--accent2)';
   }
   document.getElementById('metaYawHz').textContent = `${st.yawSampleRateHz || 0} Hz`;
   document.getElementById('metaPitchHz').textContent = `${st.pitchSampleRateHz || 0} Hz`;
+  document.getElementById('metaFricHz').textContent = `${st.frictionSampleRateHz || 0} Hz`;
 
   const sel = document.getElementById('elfSelect');
   sel.innerHTML = '';

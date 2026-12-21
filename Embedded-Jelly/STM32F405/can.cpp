@@ -53,11 +53,34 @@ void CAN::Init(CAN_TypeDef* instance)
 
     InitFilter();
 
-    HAL_CAN_Receive_IT(&hcan, CAN_FIFO0);
-
     if (TxMutex == nullptr) {
         TxMutex = xSemaphoreCreateMutex();
     }
+}
+
+void CAN::StartRx()
+{
+    if (hcan.Instance == nullptr) {
+        return;
+    }
+    RecoverRx();
+}
+
+void CAN::RecoverRx()
+{
+    if (hcan.Instance == nullptr) {
+        return;
+    }
+    __HAL_CAN_CLEAR_FLAG(&hcan, CAN_FLAG_FOV0);
+    __HAL_CAN_CLEAR_FLAG(&hcan, CAN_FLAG_FF0);
+    __HAL_CAN_CLEAR_FLAG(&hcan, CAN_FLAG_ERRI);
+    hcan.ErrorCode = HAL_CAN_ERROR_NONE;
+    if (hcan.State == HAL_CAN_STATE_ERROR || hcan.State == HAL_CAN_STATE_TIMEOUT) {
+        hcan.State = HAL_CAN_STATE_READY;
+    }
+    __HAL_UNLOCK(&hcan);
+    __HAL_CAN_ENABLE_IT(&hcan, CAN_IT_FMP0);
+    (void)HAL_CAN_Receive_IT(&hcan, CAN_FIFO0);
 }
 
 void CAN::InitFilter()
@@ -216,6 +239,15 @@ HAL_StatusTypeDef CAN::Transmit(const uint32_t ID, const uint8_t* const pData, c
     return result;
 }
 uint32_t error = 0;
+static void RearmCanRx(CAN_HandleTypeDef* hcan)
+{
+    __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
+    if (HAL_CAN_Receive_IT(hcan, CAN_FIFO0) != HAL_OK) {
+        if (hcan == &can1.hcan) can1.RecoverRx();
+        else if (hcan == &can2.hcan) can2.RecoverRx();
+    }
+}
+
 void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
 {
     uint32_t stdid = hcan->pRxMsg->StdId;
@@ -236,8 +268,7 @@ void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
             can1.feedback_received[idx] = true;
         }
 
-        __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
-        HAL_CAN_Receive_IT(hcan, CAN_FIFO0);
+        RearmCanRx(hcan);
         return;
     }
 
@@ -257,14 +288,12 @@ void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
             BoardComm_OnRxFrame(stdid, d, static_cast<uint8_t>(hcan->pRxMsg->DLC), true,
                                 static_cast<uint32_t>(xTaskGetTickCountFromISR()));
 
-            __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
-            HAL_CAN_Receive_IT(hcan, CAN_FIFO0);
+            RearmCanRx(hcan);
             return;
         }
 #if BOARD_COMM_ENABLED
         // 双板模式下 CAN2 仅接收板间帧；即使滤波器未挡住（如长度/IDE 异常）也不能落入旧 DM 解析。
-        __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
-        HAL_CAN_Receive_IT(hcan, CAN_FIFO0);
+        RearmCanRx(hcan);
         return;
 #endif
         // 保留 IMU/XUC 的 CAN 转发接口（当前改为串口方案，暂不启用）
@@ -323,13 +352,20 @@ void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
             }
         
 
-        __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
-        HAL_CAN_Receive_IT(hcan, CAN_FIFO0);
+        RearmCanRx(hcan);
         return;
     }
 
-    __HAL_CAN_ENABLE_IT(hcan, CAN_IT_FMP0);
-    HAL_CAN_Receive_IT(hcan, CAN_FIFO0);
+    RearmCanRx(hcan);
+}
+
+void HAL_CAN_ErrorCallback(CAN_HandleTypeDef* hcan)
+{
+    if (hcan == &can1.hcan) {
+        can1.RecoverRx();
+    } else if (hcan == &can2.hcan) {
+        can2.RecoverRx();
+    }
 }
 
 extern "C" void CAN1_TX_IRQHandler() { HAL_CAN_IRQHandler(&can1.hcan); }

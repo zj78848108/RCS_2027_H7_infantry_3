@@ -49,6 +49,44 @@ const DM_OFF = {
   EnableRequested: 396,
 };
 
+// Compiler-verified offsets (arm-none-eabi-gdb ptype /o on build/VisualGDB/Debug/RCS_H7)
+// DJIMotorInstance size = 440 bytes, motor_controller @ +32, current_PID @ +48, speed_PID @ +168
+const DJI_OFF = {
+  measure_speed_aps: 8,        // float
+  measure_real_current: 12,    // int16_t
+  measure_temperature: 14,     // uint8_t
+  current_PID_Kp: 48,
+  current_PID_Ki: 52,
+  current_PID_Kd: 56,
+  current_PID_MaxOut: 60,
+  current_PID_DeadBand: 64,
+  current_PID_IntegralLimit: 72,
+  current_PID_Measure: 92,
+  current_PID_Err: 100,
+  current_PID_Pout: 112,
+  current_PID_Iout: 116,
+  current_PID_Dout: 120,
+  current_PID_Output: 128,
+  current_PID_Ref: 140,
+  speed_PID_Kp: 168,
+  speed_PID_Ki: 172,
+  speed_PID_Kd: 176,
+  speed_PID_MaxOut: 180,
+  speed_PID_DeadBand: 184,
+  speed_PID_IntegralLimit: 192,
+  speed_PID_Measure: 212,
+  speed_PID_Err: 220,
+  speed_PID_Pout: 232,
+  speed_PID_Iout: 236,
+  speed_PID_Dout: 240,
+  speed_PID_Output: 248,
+  speed_PID_Ref: 260,
+  pid_ref: 408,                // float
+  stop_flag: 423,              // uint8_t (0=STOP, 1=ENABLED)
+  last_feedback_ms: 432,       // uint32_t
+  feedback_received: 436,      // uint8_t
+};
+
 const PARAM_DEFS = [
   // Shared bench switches
   { key: 'g_gimbal_dm_bench_enable', group: 'bench', axes: ['yaw', 'pitch'], label: '台架总使能 (Bench Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_gimbal_dm_bench_enable' },
@@ -111,6 +149,29 @@ const PARAM_DEFS = [
 
   { key: 'g_gimbal_pitch_gravity_ff', group: 'pitch_ff', axes: ['pitch'], label: '重力前馈 K_g (Nm)', type: 'f32', min: -3.0, max: 3.0, step: 0.02, symbol: 'g_gimbal_pitch_gravity_ff' },
   { key: 'gimbal_pitch_vel_ff_gain', group: 'pitch_ff', axes: ['pitch'], label: '速度前馈增益 vel_ff_gain', type: 'f32', min: 0, max: 1.5, step: 0.05, symbol: 'gimbal_pitch_vel_ff_gain' },
+
+  // Friction wheels (dual M3508 + C620 on FDCAN2, symmetric PID sync write)
+  { key: 'g_friction_target_speed_deg_s', group: 'fric_bench', axes: ['friction'], label: '目标转速 (deg/s)', type: 'f32', min: 0, max: 60000, step: 500, symbol: 'g_friction_target_speed_deg_s' },
+  { key: 'g_friction_accel_deg_s_per_ms', group: 'fric_bench', axes: ['friction'], label: '加速斜坡 (deg/s/ms)', type: 'f32', min: 1, max: 100, step: 1, symbol: 'g_friction_accel_deg_s_per_ms' },
+  { key: 'g_friction_decel_deg_s_per_ms', group: 'fric_bench', axes: ['friction'], label: '减速刹停斜坡 (deg/s/ms)', type: 'f32', min: 1, max: 100, step: 1, symbol: 'g_friction_decel_deg_s_per_ms' },
+
+  { key: 'fric_spd_kp', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.Kp (双轮同步)', type: 'f32', min: 0, max: 100, step: 0.5, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_Kp },
+  { key: 'fric_spd_ki', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.Ki (双轮同步)', type: 'f32', min: 0, max: 20, step: 0.1, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_Ki },
+  { key: 'fric_spd_kd', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.Kd (双轮同步)', type: 'f32', min: 0, max: 10, step: 0.05, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_Kd },
+  { key: 'fric_spd_ilim', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.IntegralLimit', type: 'f32', min: 0, max: 16000, step: 500, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_IntegralLimit },
+  { key: 'fric_spd_maxout', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.MaxOut', type: 'f32', min: 0, max: 16000, step: 500, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_MaxOut },
+  { key: 'fric_spd_deadband', group: 'fric_speed', axes: ['friction'], label: 'speed_PID.DeadBand (deg/s)', type: 'f32', min: 0, max: 500, step: 5, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.speed_PID_DeadBand },
+
+  { key: 'fric_cur_kp', group: 'fric_current', axes: ['friction'], label: 'current_PID.Kp (双轮同步)', type: 'f32', min: 0, max: 5, step: 0.05, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.current_PID_Kp },
+  { key: 'fric_cur_ki', group: 'fric_current', axes: ['friction'], label: 'current_PID.Ki (双轮同步)', type: 'f32', min: 0, max: 2, step: 0.01, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.current_PID_Ki },
+  { key: 'fric_cur_kd', group: 'fric_current', axes: ['friction'], label: 'current_PID.Kd (双轮同步)', type: 'f32', min: 0, max: 2, step: 0.01, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.current_PID_Kd },
+  { key: 'fric_cur_ilim', group: 'fric_current', axes: ['friction'], label: 'current_PID.IntegralLimit', type: 'f32', min: 0, max: 16000, step: 500, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.current_PID_IntegralLimit },
+  { key: 'fric_cur_maxout', group: 'fric_current', axes: ['friction'], label: 'current_PID.MaxOut', type: 'f32', min: 0, max: 16000, step: 500, ptrs: ['friction_l', 'friction_r'], offset: DJI_OFF.current_PID_MaxOut },
+
+  { key: 'g_friction_ff_enable', group: 'fric_ff', axes: ['friction'], label: '前馈总开关 (FF Enable)', type: 'u8', min: 0, max: 1, step: 1, symbol: 'g_friction_ff_enable' },
+  { key: 'g_friction_kv_ff', group: 'fric_ff', axes: ['friction'], label: '粘滞/风阻前馈 Kv', type: 'f32', min: 0, max: 0.5, step: 0.005, symbol: 'g_friction_kv_ff' },
+  { key: 'g_friction_kc_ff', group: 'fric_ff', axes: ['friction'], label: '库仑静摩擦前馈 Kc', type: 'f32', min: 0, max: 3000, step: 20, symbol: 'g_friction_kc_ff' },
+  { key: 'g_friction_ka_ff', group: 'fric_ff', axes: ['friction'], label: '加速度惯量前馈 Ka', type: 'f32', min: 0, max: 0.5, step: 0.005, symbol: 'g_friction_ka_ff' },
 ];
 
 const PARAM_BY_KEY = new Map(PARAM_DEFS.map(p => [p.key, p]));
@@ -162,7 +223,21 @@ const PITCH_SYMBOLS = [
   'gimbal_pitch_vel_ff_gain',
 ];
 
-const REQUIRED_SYMBOLS = [...SHARED_SYMBOLS, ...YAW_SYMBOLS, ...PITCH_SYMBOLS];
+const FRICTION_SYMBOLS = [
+  'friction_l',
+  'friction_r',
+  'shoot_feedback_data',
+  'g_friction_target_speed_deg_s',
+  'g_friction_accel_deg_s_per_ms',
+  'g_friction_decel_deg_s_per_ms',
+  'g_friction_ff_enable',
+  'g_friction_kv_ff',
+  'g_friction_kc_ff',
+  'g_friction_ka_ff',
+  'g_friction_ff_cmd',
+];
+
+const REQUIRED_SYMBOLS = [...SHARED_SYMBOLS, ...YAW_SYMBOLS, ...PITCH_SYMBOLS, ...FRICTION_SYMBOLS];
 
 // -------------------- Pure JS ELF32 Symbol Parser --------------------
 function parseElf32Symbols(filePath) {
@@ -418,9 +493,12 @@ const state = {
   tclPort: DEFAULT_TCL_PORT,
   yawMotorPtr: 0,
   pitchSmallMotorPtr: 0,
+  frictionLPtr: 0,
+  frictionRPtr: 0,
   sampleRateHz: 0,
   yawSampleRateHz: 0,
   pitchSampleRateHz: 0,
+  frictionSampleRateHz: 0,
   targetMs: 12,
   openocdProc: null,
   openocdRunning: false,
@@ -436,6 +514,16 @@ const state = {
     pitchMotorTempMos: 0,
     pitchMotorTempRotor: 0,
     pitchMotorRxCount: 0,
+    fricLTemp: 0,
+    fricRTemp: 0,
+    fricLStopFlag: 0,
+    fricRStopFlag: 0,
+    fricLFeedbackRx: 0,
+    fricRFeedbackRx: 0,
+    fricReady: 0,
+    fricStopped: 1,
+    fricCurrentAvg: 0,
+    fricFfCmd: 0,
     dr16State: 0,
     visionTracking: 0,
     visionRxCount: 0,
@@ -495,33 +583,55 @@ const mockParams = {
   pitch_ang_deadband: 0.01,
   pitch_max_torque: 2.5,
   gimbal_pitch_vel_ff_gain: 1.0,
+  // 摩擦轮 mock 默认值（与 shoot.c 保持一致）
+  g_friction_target_speed_deg_s: 37000.0,
+  g_friction_accel_deg_s_per_ms: 8.0,
+  g_friction_decel_deg_s_per_ms: 25.0,
+  fric_spd_kp: 20.0,
+  fric_spd_ki: 1.0,
+  fric_spd_kd: 0.0,
+  fric_spd_ilim: 10000.0,
+  fric_spd_maxout: 15000.0,
+  fric_spd_deadband: 30.0,
+  fric_cur_kp: 0.7,
+  fric_cur_ki: 0.1,
+  fric_cur_kd: 0.0,
+  fric_cur_ilim: 10000.0,
+  fric_cur_maxout: 15000.0,
+  g_friction_ff_enable: 1,
+  g_friction_kv_ff: 0.0,
+  g_friction_kc_ff: 0.0,
+  g_friction_ka_ff: 0.0,
 };
 
 function normalizeAxis(raw) {
-  if (raw === 'yaw' || raw === 'pitch' || raw === 'portal' || raw === 'both') return raw;
+  if (raw === 'yaw' || raw === 'pitch' || raw === 'friction' || raw === 'portal' || raw === 'both') return raw;
   return 'both';
 }
 
 function getClientCounts() {
-  let yaw = 0, pitch = 0, portal = 0, both = 0;
+  let yaw = 0, pitch = 0, friction = 0, portal = 0, both = 0;
   for (const c of sseClients) {
     if (c.axis === 'yaw') yaw++;
     else if (c.axis === 'pitch') pitch++;
+    else if (c.axis === 'friction') friction++;
     else if (c.axis === 'portal') portal++;
     else both++;
   }
-  return { yaw, pitch, portal, both };
+  return { yaw, pitch, friction, portal, both };
 }
 
 function getActiveAxes() {
   let needYaw = false;
   let needPitch = false;
+  let needFriction = false;
   for (const c of sseClients) {
     if (c.axis === 'yaw') needYaw = true;
     else if (c.axis === 'pitch') needPitch = true;
-    else if (c.axis === 'both') { needYaw = true; needPitch = true; }
+    else if (c.axis === 'friction') needFriction = true;
+    else if (c.axis === 'both') { needYaw = true; needPitch = true; needFriction = true; }
   }
-  return { needYaw, needPitch };
+  return { needYaw, needPitch, needFriction };
 }
 
 function addLog(msg) {
@@ -598,26 +708,55 @@ function checkElfReload() {
   } catch {}
 }
 
+function resolvePtrByName(ptrName) {
+  if (ptrName === 'yaw_dm_motor') return isValidRamPtr(state.yawMotorPtr) ? state.yawMotorPtr : 0;
+  if (ptrName === 'pitch_small_dm_motor') return isValidRamPtr(state.pitchSmallMotorPtr) ? state.pitchSmallMotorPtr : 0;
+  if (ptrName === 'friction_l') return isValidRamPtr(state.frictionLPtr) ? state.frictionLPtr : 0;
+  if (ptrName === 'friction_r') return isValidRamPtr(state.frictionRPtr) ? state.frictionRPtr : 0;
+  return 0;
+}
+
 function resolveParamAddress(def) {
   if (def.symbol) {
     const s = state.symbols[def.symbol];
     return s ? s.addr : 0;
   }
-  if (def.ptr === 'yaw_dm_motor') {
-    if (!isValidRamPtr(state.yawMotorPtr)) return 0;
-    return (state.yawMotorPtr + def.offset) >>> 0;
+  if (def.ptr) {
+    const base = resolvePtrByName(def.ptr);
+    return base ? ((base + def.offset) >>> 0) : 0;
   }
-  if (def.ptr === 'pitch_small_dm_motor') {
-    if (!isValidRamPtr(state.pitchSmallMotorPtr)) return 0;
-    return (state.pitchSmallMotorPtr + def.offset) >>> 0;
+  if (def.ptrs && def.ptrs.length > 0) {
+    const base = resolvePtrByName(def.ptrs[0]);
+    return base ? ((base + def.offset) >>> 0) : 0;
   }
   return 0;
+}
+
+function resolveParamAddresses(def) {
+  if (def.symbol) {
+    const s = state.symbols[def.symbol];
+    return s ? [s.addr] : [];
+  }
+  if (def.ptr) {
+    const base = resolvePtrByName(def.ptr);
+    return base ? [(base + def.offset) >>> 0] : [];
+  }
+  if (def.ptrs && def.ptrs.length > 0) {
+    const out = [];
+    for (const p of def.ptrs) {
+      const base = resolvePtrByName(p);
+      if (base) out.push((base + def.offset) >>> 0);
+    }
+    return out;
+  }
+  return [];
 }
 
 async function readAllParamsAndStatus(opts = null) {
   const active = opts || getActiveAxes();
   const needYaw = Boolean(active.needYaw);
   const needPitch = Boolean(active.needPitch);
+  const needFriction = Boolean(active.needFriction);
 
   if (state.mockMode) {
     state.params = { ...mockParams };
@@ -633,6 +772,16 @@ async function readAllParamsAndStatus(opts = null) {
       pitchMotorTempMos: 32,
       pitchMotorTempRotor: 33,
       pitchMotorRxCount: rx,
+      fricLTemp: 33,
+      fricRTemp: 34,
+      fricLStopFlag: mockFricState.active ? 1 : 0,
+      fricRStopFlag: mockFricState.active ? 1 : 0,
+      fricLFeedbackRx: 1,
+      fricRFeedbackRx: 1,
+      fricReady: mockFricState.ready ? 1 : 0,
+      fricStopped: mockFricState.stopped ? 1 : 0,
+      fricCurrentAvg: Math.round((Math.abs(mockFricState.lCur) + Math.abs(mockFricState.rCur)) / 2),
+      fricFfCmd: Number(mockFricState.ffCmd.toFixed(1)),
       dr16State: 0,
       visionTracking: 0,
       visionRxCount: 0,
@@ -643,7 +792,7 @@ async function readAllParamsAndStatus(opts = null) {
     return;
   }
   if (!ocd.connected) return;
-  if (!needYaw && !needPitch) return;
+  if (!needYaw && !needPitch && !needFriction) return;
 
   // 1. Dereference active motor pointers only
   if (needYaw && state.symbols.yaw_dm_motor) {
@@ -653,6 +802,14 @@ async function readAllParamsAndStatus(opts = null) {
   if (needPitch && state.symbols.pitch_small_dm_motor) {
     const [ptr] = await ocd.readMemory(state.symbols.pitch_small_dm_motor.addr, 32, 1);
     state.pitchSmallMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
+  }
+  if (needFriction && state.symbols.friction_l) {
+    const [ptr] = await ocd.readMemory(state.symbols.friction_l.addr, 32, 1);
+    state.frictionLPtr = isValidRamPtr(ptr) ? ptr : 0;
+  }
+  if (needFriction && state.symbols.friction_r) {
+    const [ptr] = await ocd.readMemory(state.symbols.friction_r.addr, 32, 1);
+    state.frictionRPtr = isValidRamPtr(ptr) ? ptr : 0;
   }
 
   // 2. Read motor Data telemetry for active axes only
@@ -673,6 +830,38 @@ async function readAllParamsAndStatus(opts = null) {
     state.status.pitchMotorTempMos = u32ToF32(words[6]);
     state.status.pitchMotorTempRotor = u32ToF32(words[7]);
     state.status.pitchMotorRxCount = words[9];
+  }
+  if (needFriction) {
+    if (isValidRamPtr(state.frictionLPtr)) {
+      const [temp] = await ocd.readMemory(state.frictionLPtr + DJI_OFF.measure_temperature, 8, 1);
+      const [sf] = await ocd.readMemory(state.frictionLPtr + DJI_OFF.stop_flag, 8, 1);
+      const [fr] = await ocd.readMemory(state.frictionLPtr + DJI_OFF.feedback_received, 8, 1);
+      state.status.fricLTemp = temp;
+      state.status.fricLStopFlag = sf;
+      state.status.fricLFeedbackRx = fr;
+    }
+    if (isValidRamPtr(state.frictionRPtr)) {
+      const [temp] = await ocd.readMemory(state.frictionRPtr + DJI_OFF.measure_temperature, 8, 1);
+      const [sf] = await ocd.readMemory(state.frictionRPtr + DJI_OFF.stop_flag, 8, 1);
+      const [fr] = await ocd.readMemory(state.frictionRPtr + DJI_OFF.feedback_received, 8, 1);
+      state.status.fricRTemp = temp;
+      state.status.fricRStopFlag = sf;
+      state.status.fricRFeedbackRx = fr;
+    }
+    if (state.symbols.shoot_feedback_data) {
+      const base = state.symbols.shoot_feedback_data.addr;
+      const [curW] = await ocd.readMemory(base, 16, 1);
+      const [stopped] = await ocd.readMemory(base + 4, 8, 1);
+      const [ready] = await ocd.readMemory(base + 5, 8, 1);
+      state.status.fricCurrentAvg = curW > 32767 ? curW - 65536 : curW;
+      state.status.fricStopped = stopped;
+      state.status.fricReady = ready;
+    }
+    if (state.symbols.g_friction_ff_cmd) {
+      const [w] = await ocd.readMemory(state.symbols.g_friction_ff_cmd.addr, 32, 1);
+      const v = u32ToF32(w);
+      if (Number.isFinite(v)) state.status.fricFfCmd = Number(v.toFixed(1));
+    }
   }
 
   // 3. Read shared DR16 & vision status
@@ -710,7 +899,9 @@ async function readAllParamsAndStatus(opts = null) {
   // 4. Read tunable parameters for active axes only
   const nextParams = { ...state.params };
   for (const def of PARAM_DEFS) {
-    const wanted = (needYaw && def.axes.includes('yaw')) || (needPitch && def.axes.includes('pitch'));
+    const wanted = (needYaw && def.axes.includes('yaw'))
+      || (needPitch && def.axes.includes('pitch'))
+      || (needFriction && def.axes.includes('friction'));
     if (!wanted) continue;
     const addr = resolveParamAddress(def);
     if (!addr) continue;
@@ -742,24 +933,37 @@ async function writeParam(key, rawValue) {
   }
   if (!ocd.connected) throw new Error('OpenOCD 未连接');
 
-  if (def.ptr === 'yaw_dm_motor' && !isValidRamPtr(state.yawMotorPtr) && state.symbols.yaw_dm_motor) {
-    const [ptr] = await ocd.readMemory(state.symbols.yaw_dm_motor.addr, 32, 1);
-    state.yawMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
+  const ptrNames = def.ptrs ? def.ptrs : (def.ptr ? [def.ptr] : []);
+  for (const pName of ptrNames) {
+    if (pName === 'yaw_dm_motor' && !isValidRamPtr(state.yawMotorPtr) && state.symbols.yaw_dm_motor) {
+      const [ptr] = await ocd.readMemory(state.symbols.yaw_dm_motor.addr, 32, 1);
+      state.yawMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
+    }
+    if (pName === 'pitch_small_dm_motor' && !isValidRamPtr(state.pitchSmallMotorPtr) && state.symbols.pitch_small_dm_motor) {
+      const [ptr] = await ocd.readMemory(state.symbols.pitch_small_dm_motor.addr, 32, 1);
+      state.pitchSmallMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
+    }
+    if (pName === 'friction_l' && !isValidRamPtr(state.frictionLPtr) && state.symbols.friction_l) {
+      const [ptr] = await ocd.readMemory(state.symbols.friction_l.addr, 32, 1);
+      state.frictionLPtr = isValidRamPtr(ptr) ? ptr : 0;
+    }
+    if (pName === 'friction_r' && !isValidRamPtr(state.frictionRPtr) && state.symbols.friction_r) {
+      const [ptr] = await ocd.readMemory(state.symbols.friction_r.addr, 32, 1);
+      state.frictionRPtr = isValidRamPtr(ptr) ? ptr : 0;
+    }
   }
-  if (def.ptr === 'pitch_small_dm_motor' && !isValidRamPtr(state.pitchSmallMotorPtr) && state.symbols.pitch_small_dm_motor) {
-    const [ptr] = await ocd.readMemory(state.symbols.pitch_small_dm_motor.addr, 32, 1);
-    state.pitchSmallMotorPtr = isValidRamPtr(ptr) ? ptr : 0;
-  }
-  const addr = resolveParamAddress(def);
-  if (!addr) throw new Error(`符号地址未解析: ${key}`);
+  const addrs = resolveParamAddresses(def);
+  if (addrs.length === 0) throw new Error(`符号地址未解析: ${key}`);
 
-  if (def.type === 'u8') {
-    await ocd.writeMemory(addr, 8, val);
-  } else if (def.type === 'f32') {
-    await ocd.writeMemory(addr, 32, f32ToU32(val));
+  for (const addr of addrs) {
+    if (def.type === 'u8') {
+      await ocd.writeMemory(addr, 8, val);
+    } else if (def.type === 'f32') {
+      await ocd.writeMemory(addr, 32, f32ToU32(val));
+    }
   }
   state.params[key] = val;
-  addLog(`写入 ${key} = ${val} (0x${addr.toString(16)})`);
+  addLog(`写入 ${key} = ${val} (${addrs.map(a => '0x' + a.toString(16)).join(', ')})`);
   return val;
 }
 
@@ -902,6 +1106,163 @@ async function readPitchDebugSample() {
   };
 }
 
+// -------------------- Friction Wheel Debug Sample --------------------
+const mockFricState = {
+  rampRef: 0,
+  lSpeed: 0,
+  rSpeed: 0,
+  lCur: 0,
+  rCur: 0,
+  ffCmd: 0,
+  active: true,
+  ready: false,
+  stopped: true,
+  lastTs: Date.now(),
+};
+
+function readI16FromU32Word(word, byteOffsetInWord) {
+  const raw = (word >>> (byteOffsetInWord * 8)) & 0xffff;
+  return raw > 32767 ? raw - 65536 : raw;
+}
+
+async function readFrictionWheelTelemetry(ptr) {
+  // measure: +0..+15 (4 words): speed_aps @ w[2], real_current (i16) @ w[3][1:0]
+  // current_PID runtime: +112..+143 (8 words): Pout @ w[0], Iout @ w[1], Dout @ w[2], Output @ w[4], Ref @ w[7]
+  // speed_PID runtime: +220..+263 (11 words): Err @ w[0], Pout @ w[3], Iout @ w[4], Dout @ w[5], Output @ w[7], Ref @ w[10]
+  // ctrl flags: +408 (pid_ref), +423 (stop_flag)
+  const [mw, curW, spdW, refW, stopW] = await Promise.all([
+    ocd.readMemory(ptr, 32, 4),
+    ocd.readMemory(ptr + DJI_OFF.current_PID_Output, 32, 1),
+    ocd.readMemory(ptr + DJI_OFF.speed_PID_Err, 32, 11),
+    ocd.readMemory(ptr + DJI_OFF.pid_ref, 32, 1),
+    ocd.readMemory(ptr + DJI_OFF.stop_flag, 8, 1),
+  ]);
+  return {
+    speed_aps: u32ToF32(mw[2]),
+    real_current: readI16FromU32Word(mw[3], 0),
+    cur_out: u32ToF32(curW[0]),
+    spd_err: u32ToF32(spdW[0]),
+    spd_pout: u32ToF32(spdW[3]),
+    spd_iout: u32ToF32(spdW[4]),
+    spd_out: u32ToF32(spdW[7]),
+    spd_ref: u32ToF32(spdW[10]),
+    pid_ref: u32ToF32(refW[0]),
+    stop_flag: stopW[0] & 0xff,
+  };
+}
+
+async function readFrictionDebugSample() {
+  if (state.mockMode) {
+    const nowMs = Date.now();
+    const dtMs = Math.min(100, Math.max(2, nowMs - mockFricState.lastTs));
+    mockFricState.lastTs = nowMs;
+
+    const target = Number(mockParams.g_friction_target_speed_deg_s || 0);
+    const accel = Number(mockParams.g_friction_accel_deg_s_per_ms || 8);
+    const decel = Number(mockParams.g_friction_decel_deg_s_per_ms || 25);
+    const prevRef = mockFricState.rampRef;
+    const rate = target > prevRef ? accel : decel;
+    const step = rate * dtMs;
+    if (Math.abs(target - prevRef) <= step) mockFricState.rampRef = target;
+    else mockFricState.rampRef = prevRef + Math.sign(target - prevRef) * step;
+
+    const tau = Math.max(0.03, 0.25 - 0.006 * Number(mockParams.fric_spd_kp || 20));
+    const alpha = Math.min(1, (dtMs * 0.001) / tau);
+    mockFricState.lSpeed += (mockFricState.rampRef - mockFricState.lSpeed) * alpha + (Math.random() - 0.5) * 45;
+    mockFricState.rSpeed += (mockFricState.rampRef - mockFricState.rSpeed) * (alpha * 0.96) + (Math.random() - 0.5) * 50;
+    if (target === 0 && Math.abs(mockFricState.lSpeed) < 80) mockFricState.lSpeed = 0;
+    if (target === 0 && Math.abs(mockFricState.rSpeed) < 80) mockFricState.rSpeed = 0;
+
+    const accelRate = (mockFricState.rampRef - prevRef) / (dtMs * 0.001);
+    const ff = mockParams.g_friction_ff_enable
+      ? (mockParams.g_friction_kv_ff * mockFricState.rampRef
+        + mockParams.g_friction_kc_ff * Math.tanh(mockFricState.rampRef / 500)
+        + mockParams.g_friction_ka_ff * accelRate)
+      : 0;
+    mockFricState.ffCmd = Math.max(-6000, Math.min(6000, ff));
+
+    const lErr = mockFricState.rampRef - mockFricState.lSpeed;
+    const rErr = mockFricState.rampRef - mockFricState.rSpeed;
+    mockFricState.lCur = 0.025 * mockFricState.lSpeed + 0.6 * lErr + (Math.random() - 0.5) * 35;
+    mockFricState.rCur = 0.027 * mockFricState.rSpeed + 0.6 * rErr + (Math.random() - 0.5) * 35;
+    mockFricState.active = target > 0 || mockFricState.rampRef > 0;
+    mockFricState.stopped = target === 0 && Math.abs(mockFricState.lSpeed) <= 180 && Math.abs(mockFricState.rSpeed) <= 180;
+    mockFricState.ready = target > 0 && mockFricState.lSpeed >= target * 0.9 && mockFricState.rSpeed >= target * 0.9;
+
+    return {
+      t: nowMs,
+      f_target_deg_s: mockFricState.rampRef,
+      f_l_speed_deg_s: mockFricState.lSpeed,
+      f_r_speed_deg_s: mockFricState.rSpeed,
+      f_lr_diff_deg_s: mockFricState.lSpeed - mockFricState.rSpeed,
+      f_l_err_deg_s: lErr,
+      f_r_err_deg_s: rErr,
+      f_l_current: mockFricState.lCur,
+      f_r_current: mockFricState.rCur,
+      f_l_spd_out: lErr * mockParams.fric_spd_kp,
+      f_r_spd_out: rErr * mockParams.fric_spd_kp,
+      f_l_cur_out: mockFricState.lCur * 1.02,
+      f_r_cur_out: mockFricState.rCur * 1.02,
+      f_ff_cmd: mockFricState.ffCmd,
+      f_active: mockFricState.active ? 1 : 0,
+      f_ready: mockFricState.ready ? 1 : 0,
+      f_stopped: mockFricState.stopped ? 1 : 0,
+    };
+  }
+  if (!ocd.connected) return null;
+  if (!isValidRamPtr(state.frictionLPtr) && state.symbols.friction_l) {
+    const [ptr] = await ocd.readMemory(state.symbols.friction_l.addr, 32, 1);
+    state.frictionLPtr = isValidRamPtr(ptr) ? ptr : 0;
+  }
+  if (!isValidRamPtr(state.frictionRPtr) && state.symbols.friction_r) {
+    const [ptr] = await ocd.readMemory(state.symbols.friction_r.addr, 32, 1);
+    state.frictionRPtr = isValidRamPtr(ptr) ? ptr : 0;
+  }
+  if (!isValidRamPtr(state.frictionLPtr) || !isValidRamPtr(state.frictionRPtr)) return null;
+
+  const [l, r] = await Promise.all([
+    readFrictionWheelTelemetry(state.frictionLPtr),
+    readFrictionWheelTelemetry(state.frictionRPtr),
+  ]);
+
+  let ffCmd = 0;
+  if (state.symbols.g_friction_ff_cmd) {
+    const [w] = await ocd.readMemory(state.symbols.g_friction_ff_cmd.addr, 32, 1);
+    const v = u32ToF32(w);
+    if (Number.isFinite(v)) ffCmd = v;
+  }
+  let stopped = 0, ready = 0;
+  if (state.symbols.shoot_feedback_data) {
+    const base = state.symbols.shoot_feedback_data.addr;
+    const [sW] = await ocd.readMemory(base + 4, 8, 1);
+    const [rW] = await ocd.readMemory(base + 5, 8, 1);
+    stopped = sW & 0xff;
+    ready = rW & 0xff;
+  }
+
+  // 右轮安装反向 (MOTOR_DIRECTION_REVERSE)，对右轮观测量取反以便与左轮同向叠图对比
+  const rSpeedAligned = -r.speed_aps;
+  return {
+    t: Date.now(),
+    f_target_deg_s: l.pid_ref,
+    f_l_speed_deg_s: l.speed_aps,
+    f_r_speed_deg_s: rSpeedAligned,
+    f_lr_diff_deg_s: l.speed_aps - rSpeedAligned,
+    f_l_err_deg_s: l.spd_err,
+    f_r_err_deg_s: -r.spd_err,
+    f_l_current: l.real_current,
+    f_r_current: -r.real_current,
+    f_l_spd_out: l.spd_out,
+    f_r_spd_out: -r.spd_out,
+    f_l_cur_out: l.cur_out,
+    f_r_cur_out: -r.cur_out,
+    f_ff_cmd: ffCmd,
+    f_active: (l.stop_flag === 1 && r.stop_flag === 1) ? 1 : 0,
+    f_ready: ready,
+    f_stopped: stopped,
+  };
+}
+
 // -------------------- VisualGDB OpenOCD Launcher --------------------
 function findVisualGdbOpenOcd() {
   const localAppData = process.env.LOCALAPPDATA || '';
@@ -977,6 +1338,10 @@ function getMissingSymbolsForAxis(axis) {
     const set = new Set([...SHARED_SYMBOLS, ...PITCH_SYMBOLS]);
     return state.missingSymbols.filter(s => set.has(s));
   }
+  if (axis === 'friction') {
+    const set = new Set(['g_dr16_ctrl_state', ...FRICTION_SYMBOLS]);
+    return state.missingSymbols.filter(s => set.has(s));
+  }
   return state.missingSymbols;
 }
 
@@ -986,13 +1351,15 @@ function getPublicState(axis = null) {
   let params = state.params;
   let sampleRateHz = state.sampleRateHz;
 
-  if (norm === 'yaw' || norm === 'pitch') {
+  if (norm === 'yaw' || norm === 'pitch' || norm === 'friction') {
     paramDefs = PARAM_DEFS.filter(d => d.axes.includes(norm));
     params = {};
     for (const d of paramDefs) {
       if (state.params[d.key] !== undefined) params[d.key] = state.params[d.key];
     }
-    sampleRateHz = norm === 'yaw' ? state.yawSampleRateHz : state.pitchSampleRateHz;
+    sampleRateHz = norm === 'yaw'
+      ? state.yawSampleRateHz
+      : (norm === 'pitch' ? state.pitchSampleRateHz : state.frictionSampleRateHz);
   } else if (norm === 'portal') {
     paramDefs = [];
     params = {};
@@ -1018,12 +1385,16 @@ function getPublicState(axis = null) {
       total: state.missingSymbols.length,
       yaw: getMissingSymbolsForAxis('yaw').length,
       pitch: getMissingSymbolsForAxis('pitch').length,
+      friction: getMissingSymbolsForAxis('friction').length,
     },
     yawMotorPtr: state.yawMotorPtr ? ('0x' + state.yawMotorPtr.toString(16)) : '0x0',
     pitchSmallMotorPtr: state.pitchSmallMotorPtr ? ('0x' + state.pitchSmallMotorPtr.toString(16)) : '0x0',
+    frictionLPtr: state.frictionLPtr ? ('0x' + state.frictionLPtr.toString(16)) : '0x0',
+    frictionRPtr: state.frictionRPtr ? ('0x' + state.frictionRPtr.toString(16)) : '0x0',
     sampleRateHz,
     yawSampleRateHz: state.yawSampleRateHz,
     pitchSampleRateHz: state.pitchSampleRateHz,
+    frictionSampleRateHz: state.frictionSampleRateHz,
     activeAxes: getActiveAxes(),
     clientCounts: getClientCounts(),
     targetMs: state.targetMs,
@@ -1045,15 +1416,16 @@ function broadcastState() {
 // -------------------- Polling Loop --------------------
 let yawSampleCount = 0;
 let pitchSampleCount = 0;
+let frictionSampleCount = 0;
 let lastRateTs = Date.now();
 let tickIndex = 0;
 
 async function pollLoop() {
   while (true) {
     const t0 = Date.now();
-    const { needYaw, needPitch } = getActiveAxes();
+    const { needYaw, needPitch, needFriction } = getActiveAxes();
     try {
-      if ((state.mockMode || ocd.connected) && (needYaw || needPitch)) {
+      if ((state.mockMode || ocd.connected) && (needYaw || needPitch || needFriction)) {
         if (needYaw) {
           const yawSample = await readYawDebugSample();
           if (yawSample) {
@@ -1068,10 +1440,17 @@ async function pollLoop() {
             pitchSampleCount++;
           }
         }
+        if (needFriction) {
+          const fricSample = await readFrictionDebugSample();
+          if (fricSample) {
+            broadcastSSE('sample', fricSample, 'friction');
+            frictionSampleCount++;
+          }
+        }
         tickIndex++;
         if (tickIndex % 15 === 1) {
           checkElfReload();
-          await readAllParamsAndStatus({ needYaw, needPitch });
+          await readAllParamsAndStatus({ needYaw, needPitch, needFriction });
           broadcastState();
         }
       } else {
@@ -1093,13 +1472,15 @@ async function pollLoop() {
       const dt = now - lastRateTs;
       state.yawSampleRateHz = Math.round((yawSampleCount * 1000) / dt);
       state.pitchSampleRateHz = Math.round((pitchSampleCount * 1000) / dt);
-      state.sampleRateHz = Math.max(state.yawSampleRateHz, state.pitchSampleRateHz);
+      state.frictionSampleRateHz = Math.round((frictionSampleCount * 1000) / dt);
+      state.sampleRateHz = Math.max(state.yawSampleRateHz, state.pitchSampleRateHz, state.frictionSampleRateHz);
       yawSampleCount = 0;
       pitchSampleCount = 0;
+      frictionSampleCount = 0;
       lastRateTs = now;
     }
     const elapsed = Date.now() - t0;
-    const idle = (!needYaw && !needPitch) || (!state.mockMode && !ocd.connected);
+    const idle = (!needYaw && !needPitch && !needFriction) || (!state.mockMode && !ocd.connected);
     const targetMs = idle ? 100 : (state.targetMs || (state.mockMode ? 20 : 12));
     await new Promise(r => setTimeout(r, Math.max(2, targetMs - elapsed)));
   }
@@ -1143,6 +1524,10 @@ const server = http.createServer(async (req, res) => {
       serveHtml(res, 'pitch.html');
       return;
     }
+    if (req.method === 'GET' && (url.pathname === '/friction' || url.pathname === '/friction.html')) {
+      serveHtml(res, 'friction.html');
+      return;
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const axis = url.searchParams.get('axis');
@@ -1172,11 +1557,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/connect') {
       const body = await readJsonBody(req);
       const axis = body.axis ? normalizeAxis(body.axis) : null;
+      const curAxes = getActiveAxes();
       const readOpts = (axis === 'yaw')
-        ? { needYaw: true, needPitch: getActiveAxes().needPitch }
+        ? { needYaw: true, needPitch: curAxes.needPitch, needFriction: curAxes.needFriction }
         : (axis === 'pitch')
-          ? { needYaw: getActiveAxes().needYaw, needPitch: true }
-          : getActiveAxes();
+          ? { needYaw: curAxes.needYaw, needPitch: true, needFriction: curAxes.needFriction }
+          : (axis === 'friction')
+            ? { needYaw: curAxes.needYaw, needPitch: curAxes.needPitch, needFriction: true }
+            : curAxes;
       state.mockMode = Boolean(body.mockMode);
       if (state.mockMode) {
         ocd.disconnect();
@@ -1240,6 +1628,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/estop') {
+      await writeParam('g_friction_target_speed_deg_s', 0).catch(() => {});
       await writeParam('g_gimbal_yaw_target_speed_deg_s', 0).catch(() => {});
       await writeParam('g_gimbal_pitch_target_speed_deg_s', 0).catch(() => {});
       await writeParam('g_gimbal_pitch_speed_test_enable', 0).catch(() => {});
@@ -1249,7 +1638,7 @@ const server = http.createServer(async (req, res) => {
       await writeParam('g_gimbal_dm_bench_enable', 0).catch(() => {});
       await writeParam('g_gimbal_yaw_test_mode', 0).catch(() => {});
       await writeParam('g_gimbal_pitch_test_mode', 0).catch(() => {});
-      addLog('!!! 已触发上位机急停：Bench=0, YawLock=0, PitchLock=0, Deploy=0, TestMode=0, TargetSpeed=0');
+      addLog('!!! 已触发上位机急停：FrictionTarget=0, Bench=0, YawLock=0, PitchLock=0, Deploy=0, TestMode=0, TargetSpeed=0');
       broadcastState();
       sendJson(res, 200, { ok: true });
       return;
@@ -1259,10 +1648,12 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req).catch(() => ({}));
       const axis = body.axis ? normalizeAxis(body.axis) : null;
       const readOpts = (axis === 'yaw')
-        ? { needYaw: true, needPitch: false }
+        ? { needYaw: true, needPitch: false, needFriction: false }
         : (axis === 'pitch')
-          ? { needYaw: false, needPitch: true }
-          : getActiveAxes();
+          ? { needYaw: false, needPitch: true, needFriction: false }
+          : (axis === 'friction')
+            ? { needYaw: false, needPitch: false, needFriction: true }
+            : getActiveAxes();
       await readAllParamsAndStatus(readOpts);
       broadcastState();
       sendJson(res, 200, { ok: true, state: getPublicState(axis) });
@@ -1291,7 +1682,8 @@ server.listen(HTTP_PORT, '127.0.0.1', () => {
   console.log(`Gimbal Tuner portal: http://127.0.0.1:${HTTP_PORT}/`);
   console.log(`  Yaw Tuner:         http://127.0.0.1:${HTTP_PORT}/yaw`);
   console.log(`  Small Pitch Tuner: http://127.0.0.1:${HTTP_PORT}/pitch`);
-  addLog(`服务已启动: http://127.0.0.1:${HTTP_PORT}/ (Yaw: /yaw, Pitch: /pitch)`);
+  console.log(`  Friction Tuner:    http://127.0.0.1:${HTTP_PORT}/friction`);
+  addLog(`服务已启动: http://127.0.0.1:${HTTP_PORT}/ (Yaw: /yaw, Pitch: /pitch, Friction: /friction)`);
   pollLoop();
 });
 

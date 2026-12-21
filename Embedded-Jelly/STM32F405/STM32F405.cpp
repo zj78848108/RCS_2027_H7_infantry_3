@@ -76,9 +76,9 @@ static void IMU_CanQueueInit()
 
 int main(void)
 {
+    HAL_Init();
     SystemClockConfig();
     delay.Init(168);
-    HAL_Init();
 
     // 保留 CAN 队列初始化接口（当前串口方案不启用）
     // IMU_CanQueueInit();

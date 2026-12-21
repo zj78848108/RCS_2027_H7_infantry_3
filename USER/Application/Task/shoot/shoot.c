@@ -20,8 +20,9 @@
 #define FRICTION_FEEDBACK_TIMEOUT_MS 30U
 #define FRICTION_STOP_SPEED_DEG_S 180.0f /* 停稳判定阈值：180 deg/s = 30 RPM */
 #define FRICTION_STOP_SETTLE_MS 50U
-#define FRICTION_READY_ENTER_SPEED_DEG_S (FRICTION_FIXED_TARGET_SPEED * 0.90f) /* 33300 deg/s 进入就绪 */
-#define FRICTION_READY_EXIT_SPEED_DEG_S  (FRICTION_FIXED_TARGET_SPEED * 0.75f) /* 27750 deg/s 迟滞退出就绪 */
+#define FRICTION_READY_ENTER_RATIO 0.90f /* 达到目标转速 90% 进入就绪 */
+#define FRICTION_READY_EXIT_RATIO  0.75f /* 低于目标转速 75% 迟滞退出就绪 */
+#define FRICTION_FF_MAX_CURRENT    6000.0f
 #define LOADER_JOG_TIMEOUT_MS 30U
 #define LOADER_JOG_STALL_SPEED_RAD_S 2.0f
 #define LOADER_JOG_STALL_TORQUE_NM 1.5f
@@ -31,6 +32,19 @@
 
 /* 当前实物为与 Yaw 共用 FDCAN1 的 DM4310，旧 DJI 拨盘路径禁用。 */
 #define LOADER_LEGACY_M2006_ENABLE 0
+
+/* 摩擦轮在线调参变量与前馈（Watch / 调试器可实时修改，前馈默认 0 保持原闭环行为） */
+volatile float g_friction_target_speed_deg_s = FRICTION_FIXED_TARGET_SPEED;
+volatile float g_friction_accel_deg_s_per_ms = FRICTION_TEST_ACCEL_DEG_S_PER_MS;
+volatile float g_friction_decel_deg_s_per_ms = FRICTION_TEST_DECEL_DEG_S_PER_MS;
+volatile uint8_t g_friction_ff_enable = 1U;
+volatile float g_friction_kv_ff = 0.0f; /* 粘滞/风阻前馈: C620 电流指令 / (deg/s) */
+volatile float g_friction_kc_ff = 0.0f; /* 库仑静摩擦前馈: C620 电流指令 */
+volatile float g_friction_ka_ff = 0.0f; /* 转动惯量加速度前馈: C620 电流指令 / (deg/s^2) */
+volatile float g_friction_ff_cmd = 0.0f;
+
+static float s_friction_ff_l = 0.0f;
+static float s_friction_ff_r = 0.0f;
 
 /* 对于双发射机构的机器人,将下面的数据封装成结构体即可,生成两份shoot应用实例 */
 DJIMotorInstance *friction_l, *friction_r;
@@ -259,15 +273,29 @@ static void LoaderUpdateManualJog(void)
 }
 #endif
 
+static float Shoot_ClampFloat(float val, float min_val, float max_val)
+{
+    if (val < min_val) return min_val;
+    if (val > max_val) return max_val;
+    return val;
+}
+
 static void FrictionUpdate(void)
 {
     static float ramp_ref_deg_s;
+    static float prev_ramp_ref_deg_s;
     static uint32_t last_update_ms;
     static uint32_t stopped_since_ms;
     static uint8_t stopped_timing;
     static uint8_t dr16_test_active;
     static uint8_t last_dr16_test_requested;
     static uint8_t friction_ready_latched;
+
+    const float cmd_target_speed = Shoot_ClampFloat(g_friction_target_speed_deg_s, 0.0f, 60000.0f);
+    const float cmd_accel = Shoot_ClampFloat(g_friction_accel_deg_s_per_ms, 1.0f, 100.0f);
+    const float cmd_decel = Shoot_ClampFloat(g_friction_decel_deg_s_per_ms, 1.0f, 100.0f);
+    const float ready_enter_speed = cmd_target_speed * FRICTION_READY_ENTER_RATIO;
+    const float ready_exit_speed = cmd_target_speed * FRICTION_READY_EXIT_RATIO;
 
     const uint8_t left_received = friction_l->feedback_received;
     const uint8_t right_received = friction_r->feedback_received;
@@ -312,7 +340,7 @@ static void FrictionUpdate(void)
     bool brake_hold_off = false;
     if (dr16_test_active != 0U)
     {
-        const float target_deg_s = dr16_test_requested ? FRICTION_FIXED_TARGET_SPEED : 0.0f;
+        const float target_deg_s = dr16_test_requested ? cmd_target_speed : 0.0f;
         if (!dr16_test_requested && wheels_slow)
         {
             /* 实测已低于停稳阈值时立即撤掉速度给定并断力等待 settle，防止反拖超调/积分重带转 */
@@ -321,15 +349,14 @@ static void FrictionUpdate(void)
         }
         else
         {
-            const float rate = (target_deg_s > ramp_ref_deg_s)
-                ? FRICTION_TEST_ACCEL_DEG_S_PER_MS : FRICTION_TEST_DECEL_DEG_S_PER_MS;
+            const float rate = (target_deg_s > ramp_ref_deg_s) ? cmd_accel : cmd_decel;
             const float ramp_step = rate * (float)((elapsed_ms <= 20U) ? elapsed_ms : 20U);
             ramp_ref_deg_s = f_Ramp_Calc(ramp_ref_deg_s, target_deg_s, ramp_step);
         }
     }
     else if (legacy_enabled)
     {
-        const float target_deg_s = (shoot_cmd_recv.friction_mode == FRICTION_ON) ? FRICTION_FIXED_TARGET_SPEED : 0.0f;
+        const float target_deg_s = (shoot_cmd_recv.friction_mode == FRICTION_ON) ? cmd_target_speed : 0.0f;
         ramp_ref_deg_s = f_Ramp_Calc(ramp_ref_deg_s, target_deg_s, FRICTION_RAMP_STEP);
     }
     else
@@ -344,14 +371,14 @@ static void FrictionUpdate(void)
         const float right_spd = -friction_r->measure.speed_aps;
         if (friction_ready_latched == 0U)
         {
-            if (left_spd >= FRICTION_READY_ENTER_SPEED_DEG_S &&
-                right_spd >= FRICTION_READY_ENTER_SPEED_DEG_S)
+            if (left_spd >= ready_enter_speed &&
+                right_spd >= ready_enter_speed)
             {
                 friction_ready_latched = 1U;
             }
         }
-        else if (left_spd < FRICTION_READY_EXIT_SPEED_DEG_S ||
-                 right_spd < FRICTION_READY_EXIT_SPEED_DEG_S)
+        else if (left_spd < ready_exit_speed ||
+                 right_spd < ready_exit_speed)
         {
             friction_ready_latched = 0U;
         }
@@ -383,10 +410,29 @@ static void FrictionUpdate(void)
         dr16_test_active = 0U;
     }
 
+    const bool motors_active = legacy_enabled || (dr16_test_active != 0U && !brake_hold_off);
+    float ff_cmd = 0.0f;
+    if (motors_active && g_friction_ff_enable != 0U)
+    {
+        const uint32_t dt_ms = (elapsed_ms == 0U) ? 1U : ((elapsed_ms <= 20U) ? elapsed_ms : 20U);
+        const float accel_deg_s2 = (ramp_ref_deg_s - prev_ramp_ref_deg_s) / ((float)dt_ms * 0.001f);
+        const float kv = Shoot_ClampFloat(g_friction_kv_ff, 0.0f, 0.5f);
+        const float kc = Shoot_ClampFloat(g_friction_kc_ff, 0.0f, 3000.0f);
+        const float ka = Shoot_ClampFloat(g_friction_ka_ff, 0.0f, 0.5f);
+        ff_cmd = kv * ramp_ref_deg_s +
+                 kc * tanhf(ramp_ref_deg_s / 500.0f) +
+                 ka * accel_deg_s2;
+        ff_cmd = Shoot_ClampFloat(ff_cmd, -FRICTION_FF_MAX_CURRENT, FRICTION_FF_MAX_CURRENT);
+    }
+    prev_ramp_ref_deg_s = ramp_ref_deg_s;
+    g_friction_ff_cmd = ff_cmd;
+    s_friction_ff_l = ff_cmd;
+    s_friction_ff_r = -ff_cmd; /* 右轮安装反向，current_feedforward_ptr 在 motor_reverse_flag 之后叠加 */
+
     /* DJI 驱动在速度环前对右轮取反，有效目标为左正、右负。 */
     DJIMotorSetRef(friction_l, ramp_ref_deg_s);
     DJIMotorSetRef(friction_r, ramp_ref_deg_s);
-    if (legacy_enabled || (dr16_test_active != 0U && !brake_hold_off))
+    if (motors_active)
     {
         DJIMotorEnable(friction_l);
         DJIMotorEnable(friction_r);
@@ -453,6 +499,7 @@ void ShootInit()
                 .IntegralLimit = 10000,
                 .MaxOut = 15000,
             },
+            .current_feedforward_ptr = &s_friction_ff_l,
         },
         .controller_setting_init_config = {
             .angle_feedback_source = MOTOR_FEED,
@@ -460,6 +507,7 @@ void ShootInit()
 
             .outer_loop_type = SPEED_LOOP,
             .close_loop_type = SPEED_LOOP | CURRENT_LOOP,
+            .feedforward_flag = CURRENT_FEEDFORWARD,
             .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
         },
         .motor_type = M3508};
@@ -467,6 +515,7 @@ void ShootInit()
     friction_l = DJIMotorInit(&friction_config);
 
     friction_config.can_init_config.tx_id = 2; // 右摩擦轮,改txid和方向就行
+    friction_config.controller_param_init_config.current_feedforward_ptr = &s_friction_ff_r;
     friction_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE;
     friction_r = DJIMotorInit(&friction_config);
 

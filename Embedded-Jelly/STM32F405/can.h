@@ -38,6 +38,8 @@ public:
 	uint8_t can_number;
 	void Init(CAN_TypeDef *instance);
 	void InitFilter();
+	void StartRx();
+	void RecoverRx();
 	HAL_StatusTypeDef Transmit(const uint32_t ID, const uint8_t* const pData, const uint8_t len = 8);
 	uint8_t data[12][8];
 	volatile TickType_t feedback_tick[12]{};

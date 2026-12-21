@@ -99,4 +99,13 @@ void ShootTask();
  */
 void Shoot_RequestLoaderClearError(void);
 
+extern volatile float g_friction_target_speed_deg_s;
+extern volatile float g_friction_accel_deg_s_per_ms;
+extern volatile float g_friction_decel_deg_s_per_ms;
+extern volatile uint8_t g_friction_ff_enable;
+extern volatile float g_friction_kv_ff;
+extern volatile float g_friction_kc_ff;
+extern volatile float g_friction_ka_ff;
+extern volatile float g_friction_ff_cmd;
+
 #endif // SHOOT_H
