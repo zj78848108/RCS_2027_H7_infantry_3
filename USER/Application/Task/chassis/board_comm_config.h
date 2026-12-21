@@ -9,9 +9,10 @@
  * Yaw 相对角零点与方向：
  *   theta_offset = wrap_pi(BOARD_YAW_OFFSET_SIGN * (yaw_motor_pos - zero_rad))
  * 机械正方向对正后，把此时 Yaw 电机 Data.Position 填到 zero_rad（或运行时用调试器改
- * g_board_yaw_zero_rad）。方向反了把 SIGN 改为 -1.0f。默认值尚未实车标定。
+ * g_board_yaw_zero_rad）。方向反了把 SIGN 改为 -1.0f。
+ * 实车标定（2026-12-20）：正前方 Position = 1.93 rad，俯视逆时针转动 Position 增大。
  */
-#define BOARD_YAW_OFFSET_ZERO_RAD           (0.0f)
+#define BOARD_YAW_OFFSET_ZERO_RAD           (1.93f)
 #define BOARD_YAW_OFFSET_SIGN               (1.0f)
 
 /*

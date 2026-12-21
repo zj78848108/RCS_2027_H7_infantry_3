@@ -9,6 +9,7 @@
 /* USER CODE END Header */
 
 #include "VT03.h"
+#include "stm32h7xx.h"
 #include "CRC.h"   // 引入公共 CRC 算法库
 #include <string.h>
 
@@ -85,17 +86,19 @@ void VT03_Parse(volatile const uint8_t *rx_buf)
  */
 void VT03_Monitor(void)
 {
-    if (vt03_info.online_cnt > 0)
+    /* Do not clear a new frame published by UART7 during timeout handling. */
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (vt03_info.online_cnt > 0) --vt03_info.online_cnt;
+    if (!vt03_info.online_cnt && !vt03_info.is_lost)
     {
-        vt03_info.online_cnt--; // 每次调用递减 1
-    }
-    else
-    {
+        ++vt03_info.loss_count;
         // 计数器归零，说明超时未收到新数据，判定为离线
         vt03_info.is_lost = true;
         
         // 【极其重要】为了安全，离线时必须强制清空控制量，防止机器人暴走
         memset(&vt03_info.parsed, 0, sizeof(VT03_Ctrl_t)); 
     }
+    __set_PRIMASK(mask);
 }
 

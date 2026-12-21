@@ -22,6 +22,7 @@ if (Test-Path -LiteralPath $protocolF405) {
 
 $executable = Join-Path $OutputDirectory 'board_comm_host_test.exe'
 & $Compiler '-std=c11' '-pedantic' '-Wall' '-Wextra' '-Werror' `
+    '-I' (Join-Path $projectRoot 'USER/Components/Device/Inc') `
     (Join-Path $projectRoot 'USER/Application/Task/chassis/chassis_command.c') `
     (Join-Path $PSScriptRoot 'board_comm_host_test.c') `
     '-lm' '-o' $executable

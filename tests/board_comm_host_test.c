@@ -7,6 +7,8 @@
 #include "../USER/Application/Task/chassis/board_comm_protocol.h"
 #include "../USER/Application/Task/chassis/chassis_command.h"
 #include "../USER/Application/Task/chassis/board_comm_config.h"
+#include "../USER/Application/Task/Inc/vt03_control.h"
+#include "../USER/Application/Task/Inc/fold_yaw.h"
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -344,8 +346,148 @@ static void TestLinkedDrive(void)
     CHECK(out.wz_rad_s == 0.0f);
 }
 
+static void TestVT03(void)
+{
+    RemoteState r = {0};
+    VT03_Ctrl_t p = {0};
+    bool toggle = false;
+#define STEP(ms) RemoteUpdate(&r, &p, true, true, toggle, (ms))
+    p.rc.mode_sw = VT03_SW_S;
+    STEP(0);
+    CHECK(r.mode == RC_LOCKED);
+    p.rc.mode_sw = VT03_SW_C;
+    STEP(10);
+    p.rc.mode_sw = VT03_SW_N;
+    p.rc.ch_2 = 200;
+    STEP(30);
+    CHECK(r.mode == RC_STOP);
+    p.rc.ch_2 = 0;
+    STEP(50);
+    CHECK(r.mode == RC_HOLD);
+    p.rc.mode_sw = VT03_SW_S;
+    p.rc.trigger = p.rc.fn_1 = p.rc.fn_2 = 1;
+    p.rc.wheel = 600;
+    STEP(120);
+    STEP(140);
+    CHECK(r.mode == RC_RUN && !r.trigger && !r.aim && r.block_wheel);
+    p.rc.trigger = p.rc.fn_1 = p.rc.fn_2 = 0;
+    p.rc.wheel = 0;
+    STEP(160);
+    CHECK(!r.friction && !r.block_wheel);
+    p.rc.fn_1 = 1;
+    STEP(200);
+    STEP(1199);
+    CHECK(!r.reverse);
+    STEP(1200);
+    CHECK(r.reverse);
+    p.rc.fn_1 = 0;
+    STEP(1230);
+    CHECK(!r.reverse && !r.friction);
+    p.rc.fn_1 = 1;
+    STEP(1300);
+    p.rc.fn_1 = 0;
+    STEP(1360);
+    CHECK(r.friction);
+    p.rc.trigger = p.rc.fn_2 = 1;
+    STEP(1400);
+    CHECK(r.aim && r.trigger && r.friction);
+    ChassisCommandInputs_t in = ValidInputs();
+    ChassisCommandOutput_t out;
+    in.linked = 1;
+    in.auto_aim = r.aim;
+    in.spin_request = ChassisCommand_UpdateSpinLatch(0, 660, 1);
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.enable && out.auto_aim && out.mode == BOARD_CHASSIS_MODE_ROTATE);
+    toggle = true;
+    STEP(1420);
+    CHECK(!r.aim);
+    p.rc.fn_2 = 0;
+    STEP(1440);
+    p.rc.fn_2 = 1;
+    STEP(1460);
+    STEP(1500);
+    p.rc.fn_2 = 0;
+    STEP(1520);
+    CHECK(r.aim);
+    p.rc.pause = 1;
+    STEP(1540);
+    CHECK(r.mode == RC_FOLD && !r.aim && !r.trigger && !r.friction);
+    STEP(1545);
+    CHECK(r.mode == RC_FOLD);
+    p.rc.pause = p.rc.trigger = 0;
+    STEP(1560);
+    p.rc.pause = 1;
+    STEP(1570);
+    CHECK(r.mode == RC_RUN && !r.friction && !r.aim);
+    p.rc.pause = 0;
+    p.rc.mode_sw = VT03_SW_C;
+    STEP(1600);
+    CHECK(r.mode == RC_STOP);
+    p.rc.mode_sw = VT03_SW_N;
+    STEP(1650);
+    p.rc.fn_1 = 1;
+    STEP(1700);
+    STEP(2700);
+    CHECK(r.mode == RC_HOLD);
+    p.rc.fn_1 = 0;
+    p.rc.pause = 1;
+    STEP(2800);
+    STEP(3900);
+    CHECK(r.mode == RC_FOLD);
+    p.rc.pause = 0;
+    STEP(3950);
+    p.rc.pause = 1;
+    STEP(4000);
+    STEP(5000);
+    CHECK(r.mode == RC_HOLD && r.deploy_in_hold);
+    p.rc.pause = 0;
+    p.rc.fn_1 = 0;
+    p.rc.fn_2 = 1;
+    STEP(5100);
+    STEP(6100);
+    CHECK(r.mode == RC_INDEPENDENT);
+    RemoteUpdate(&r, &p, false, true, toggle, 6200);
+    STEP(6300);
+    CHECK(r.mode == RC_LOCKED);
+#undef STEP
+}
+
+static void TestFoldYaw(void)
+{
+    const float turn = 6.28318530718f;
+    const float tol = 0.05235988f;
+    for (int k = -1; k <= 1; ++k) {
+        FoldYaw y = {0};
+        const float home = 1.0f + k * turn;
+        float pos = home + 0.4f;
+        for (unsigned t = 0; t <= 500; t += 5) {
+            CHECK(FoldYawStep(&y, 1, pos, 0, true, true, 12.5f, tol, t));
+            CHECK(fabsf(y.ref - pos) <= 0.00501f);
+            pos = y.ref;
+        }
+        CHECK(y.aligned && Near(y.ref, home, 0.00001f));
+        CHECK(FoldYawStep(&y, 1, pos, 0, true, false, 12.5f, tol, 505));
+        CHECK(y.aligned && Near(y.ref, pos, 0.00001f));
+        CHECK(!FoldYawStep(&y, 1, pos + 0.08f, 0, true, false, 12.5f, tol, 510));
+        CHECK(y.fault && !y.aligned);
+        CHECK(!FoldYawStep(&y, 1, pos, 0, true, true, 12.5f, tol, 515));
+    }
+    FoldYaw y = {0};
+    CHECK(!FoldYawStep(&y, 0, 2, 0, true, false, 12.5f, tol, 0));
+    y = (FoldYaw){0};
+    CHECK(FoldYawStep(&y, 0, 0, 0, true, true, 12.5f, tol, 0));
+    CHECK(FoldYawStep(&y, 0, 0, 0, true, true, 12.5f, tol, 49) && !y.aligned);
+    CHECK(FoldYawStep(&y, 0, 0, 0, true, true, 12.5f, tol, 50) && y.aligned);
+    CHECK(!FoldYawStep(&y, 0, 0, 0, false, true, 12.5f, tol, 55));
+    CHECK(y.fault && !y.aligned);
+    y = (FoldYaw){0};
+    CHECK(!FoldYawStep(&y, 0, 12.4f, 0, true, true, 12.5f, tol, 0));
+}
+
 int main(void)
 {
+    TestFoldYaw();
+    TestVT03();
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_LINKED_ROTATE) == VEHICLE_OWNER_LINKED);
     TestLinkedDrive();
     TestInactiveOrUnsafeMatrix();

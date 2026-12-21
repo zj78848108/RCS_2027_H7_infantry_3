@@ -179,10 +179,11 @@ static void LoaderUpdateManualJog(void)
     const bool friction_cmd_on = (shoot_cmd_recv.friction_mode == FRICTION_DR16_TEST);
     const bool friction_fb_fresh = ((uint32_t)(now_ms - shoot_feedback_data.friction_feedback_tick_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
 
-    /* 正转拨弹 (ch3>0, vel<0) 必须等双摩擦轮达到转速阈值；
-     * 反推退弹 (ch3<0, vel>0) 在展开且摩擦轮开启指令有效时允许直接退弹脱困。 */
-    if (!friction_cmd_on || !friction_fb_fresh ||
-        (is_forward_feed && shoot_feedback_data.friction_ready == 0U))
+    /* 手动退弹只允许双轮停稳后执行。正向堵转解堵仍走下方独立逻辑。 */
+    if (!friction_fb_fresh ||
+        (is_forward_feed && (!friction_cmd_on || !shoot_feedback_data.friction_ready)) ||
+        (!is_forward_feed && (shoot_cmd_recv.friction_mode != FRICTION_OFF ||
+                              !shoot_feedback_data.friction_stopped)))
     {
         LoaderStopVelocityOnly();
         return;

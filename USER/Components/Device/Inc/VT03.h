@@ -37,9 +37,9 @@
 #define VT03_OFFLINE_LIMIT  50u
 
 /* VT03 Switch State Definitions */
-#define VT03_SW_UP          1u
-#define VT03_SW_DOWN        2u
-#define VT03_SW_MID         3u
+#define VT03_SW_C           0u
+#define VT03_SW_N           1u
+#define VT03_SW_S           2u
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -111,8 +111,8 @@ typedef struct
     {
         int16_t ch_0;     // 通道 0 (右水平)
         int16_t ch_1;     // 通道 1 (右竖直)
-        int16_t ch_2;     // 通道 2 (左水平)
-        int16_t ch_3;     // 通道 3 (左竖直)
+        int16_t ch_2;     // 通道 2 (左竖直)
+        int16_t ch_3;     // 通道 3 (左水平)
         int16_t wheel;    // 拨轮
 
         uint8_t mode_sw;  // 模式拨杆
@@ -145,6 +145,7 @@ typedef struct
     VT03_Ctrl_t     parsed;   // 解析后的可用控制数据
 
     uint16_t online_cnt;      // 离线检测计数器
+    uint32_t loss_count;      // 记录控制任务两次采样之间的短暂掉线
     bool     is_lost;         // 丢失标志位：true为掉线，false为在线
 } VT03_Info_t;
 

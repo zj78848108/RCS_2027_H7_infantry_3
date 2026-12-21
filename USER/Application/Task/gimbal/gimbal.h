@@ -10,8 +10,9 @@
 typedef enum
 {
     GIMBAL_ZERO_FORCE = 0, // 失能模式
-    GIMBAL_FREE_MODE,      // 保留的自由模式；当前实现同样使用 IMU 反馈
+    GIMBAL_FREE_MODE,      // Yaw 使用近邻编码器目标，小 Pitch 保持独立闭环
     GIMBAL_GYRO_MODE,      // IMU 反馈模式
+    GIMBAL_YAW_DAMP,       // Yaw 仅阻尼，无位置指令
 } gimbal_mode_e;
 
 /* 大 Pitch（折叠机构臂）目标状态：折叠坐底 / 正常展开 / 原地锁定保护 */

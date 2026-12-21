@@ -303,28 +303,6 @@ static void Gimbal_UpdateSmallPitchLock(uint8_t enable_requested)
         g_gimbal_pitch_dbg.lock_active = 0U;
         g_gimbal_pitch_dbg.speed_only_active = 0U;
     }
-    else if (gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE)
-    {
-        /* 折叠趴下模式：脱离 IMU 闭环，直接使用达妙 MIT 模式锁死电机编码器位置，跟随底盘同步旋转 */
-        s_yaw_was_active = 0U;
-        s_yaw_last_test_mode = 0xFFU;
-        float enc_target = isfinite(gimbal_cmd_recv.yaw) ? gimbal_cmd_recv.yaw : motor_pos;
-        float lock_kp = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f);
-        float lock_kd = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kd, 0.0f, 5.0f);
-        DM_Motor_Set_Speed_Only_Target(yaw_dm_motor, 0U, 0.0f);
-        DM_Motor_Set_ClosedLoop_Enable(yaw_dm_motor, 0U);
-        DM_Motor_Set_Target_Feedforward(yaw_dm_motor, 0.0f, 0.0f);
-        DM_Motor_Set_MIT_Target(yaw_dm_motor, enc_target, 0.0f, lock_kp, lock_kd, 0.0f);
-        g_gimbal_yaw_dbg.target_deg = enc_target * RadiansToDegrees;
-        g_gimbal_yaw_dbg.err_deg = (enc_target - motor_pos) * RadiansToDegrees;
-        g_gimbal_yaw_dbg.vel_ff_deg_s = 0.0f;
-        g_gimbal_yaw_dbg.acc_ff_nm = 0.0f;
-        g_gimbal_yaw_dbg.fric_ff_nm = 0.0f;
-        g_gimbal_yaw_dbg.total_ff_nm = 0.0f;
-        g_gimbal_yaw_dbg.test_mode_active = 0U;
-        g_gimbal_yaw_dbg.lock_active = 1U;
-        g_gimbal_yaw_dbg.speed_only_active = 0U;
-    }
     else if (!imu_fresh)
     {
         /* IMU 掉线时关闭串级 PID 并切入原生阻尼零速保护，防止失控 */
@@ -546,13 +524,18 @@ static void Gimbal_UpdateYawLock(uint8_t enable_requested)
         g_gimbal_yaw_dbg.lock_active = 0U;
         g_gimbal_yaw_dbg.speed_only_active = 0U;
     }
-    else if (gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE)
+    else if (gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE ||
+             gimbal_cmd_recv.gimbal_mode == GIMBAL_YAW_DAMP)
     {
         /* 折叠趴下模式：脱离 IMU 闭环，直接使用达妙 MIT 模式锁死电机编码器位置，跟随底盘同步旋转 */
         s_yaw_was_active = 0U;
         s_yaw_last_test_mode = 0xFFU;
-        float enc_target = isfinite(gimbal_cmd_recv.yaw) ? gimbal_cmd_recv.yaw : motor_pos;
-        float lock_kp = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f);
+        /* Recheck at the consumer. Never apply a stale multi-turn position step. */
+        const bool safe = gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE &&
+            HAL_GetTick() - yaw_dm_motor->Data.last_rx_ms <= 30U &&
+            isfinite(gimbal_cmd_recv.yaw) && fabsf(gimbal_cmd_recv.yaw - motor_pos) <= 0.10f;
+        float enc_target = safe ? gimbal_cmd_recv.yaw : motor_pos;
+        float lock_kp = safe ? Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f) : 0.0f;
         float lock_kd = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kd, 0.0f, 5.0f);
         DM_Motor_Set_Speed_Only_Target(yaw_dm_motor, 0U, 0.0f);
         DM_Motor_Set_ClosedLoop_Enable(yaw_dm_motor, 0U);
@@ -565,7 +548,7 @@ static void Gimbal_UpdateYawLock(uint8_t enable_requested)
         g_gimbal_yaw_dbg.fric_ff_nm = 0.0f;
         g_gimbal_yaw_dbg.total_ff_nm = 0.0f;
         g_gimbal_yaw_dbg.test_mode_active = 0U;
-        g_gimbal_yaw_dbg.lock_active = 1U;
+        g_gimbal_yaw_dbg.lock_active = safe ? 1U : 0U;
         g_gimbal_yaw_dbg.speed_only_active = 0U;
     }
     else if (!imu_fresh)
@@ -794,6 +777,9 @@ static void Gimbal_UpdateBigPitch(uint8_t enable_requested)
             if (s_big_pitch_was_hold_mode == 0U)
             {
                 s_big_pitch_hold_pos = Gimbal_Clamp(pos, 0.0f, GIMBAL_PITCH_BIG_MAX_RAD);
+                /* Cancel any remaining descent trajectory when alignment is lost. */
+                s_big_pitch_cmd_pos = s_big_pitch_hold_pos;
+                s_big_pitch_cmd_vel = 0.0f;
                 s_big_pitch_was_hold_mode = 1U;
             }
             target_pos = s_big_pitch_hold_pos;
