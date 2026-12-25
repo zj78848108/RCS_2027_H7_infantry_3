@@ -39,16 +39,25 @@ extern int start_flag;
 #define JAM_CURRENT_THRESHOLD   9000    // 卡弹电流阈值，需结合实机调参
 #define JAM_DETECT_TIME_MS      1500    // 超阈值持续该时间后判定卡弹
 #define JAM_BACK_TIME_MS        2100    // 卡弹后反转持续时间
+// 1 HAL, 2 clock ready, 3/4 CAN setup, 5 scheduler, 6 tasks, 7 RX armed.
+volatile uint32_t g_boot_stage = 0;
+volatile bool g_can_tx_started = false;
+
 void TASK::Init()
 {
    // 创建启动任务并启动调度器
-	xTaskCreate((TaskFunction_t)start_task,            // Task entry
+	const BaseType_t created = xTaskCreate((TaskFunction_t)start_task,            // Task entry
         (const char*)"start_task",          // 任务入口
 		(uint16_t)START_STK_SIZE,        // 任务名
 		(void*)NULL,                  // 栈大小
 		(UBaseType_t)START_TASK_PRIO,       // 参数
 		(TaskHandle_t*)&StartTask_Handler);   // 任务句柄
-	vTaskStartScheduler();          // 启动 FreeRTOS 调度器
+	if (created != pdPASS) {
+		g_boot_stage = 0xE0;
+		return;
+	}
+	vTaskStartScheduler();
+	g_boot_stage = 0xEF; // Scheduler returned unexpectedly.
 }
 
 /*
@@ -56,7 +65,8 @@ void TASK::Init()
 */
 void start_task(void* pvParameters)
 {
-  taskENTER_CRITICAL();           // 进入临界区
+	g_boot_stage = 6;
+	taskENTER_CRITICAL();           // 进入临界区
 	// 创建各任务
 
 	xTaskCreate((TaskFunction_t)ArmTask,
@@ -80,12 +90,15 @@ void start_task(void* pvParameters)
 		(UBaseType_t)MOTOR_TASK_PRIO,
 		(TaskHandle_t*)&MotorTask_Handler);
 
-	xTaskCreate((TaskFunction_t)CanTransimtTask,
+	const BaseType_t tx_created = xTaskCreate((TaskFunction_t)CanTransimtTask,
 		(const char*)"CanTransimtTask",
 		(uint16_t)CANTX_STK_SIZE,
 		(void*)NULL,
 		(UBaseType_t)CANTX_TASK_PRIO,
 		(TaskHandle_t*)&CanTxTask_Handler);
+
+	if (tx_created != pdPASS) g_boot_stage = 0xE3;
+	configASSERT(tx_created == pdPASS);
 
 	const BaseType_t control_created = xTaskCreate(
 		ControlTask,
@@ -95,6 +108,7 @@ void start_task(void* pvParameters)
 		CONTROL_TASK_PRIO,
 		&ControlTask_Handler);
 
+	if (control_created != pdPASS) g_boot_stage = 0xE4;
 	configASSERT(control_created == pdPASS);
 
 	xTaskCreate((TaskFunction_t)UiSendTask,
@@ -104,10 +118,12 @@ void start_task(void* pvParameters)
 		(UBaseType_t)UISEND_TASK_PRIO,
 		(TaskHandle_t*)&UiSendTask_Handler);
 
-  taskEXIT_CRITICAL();            // 退出临界区
-  can1.StartRx();                 // 任务全部就绪后再开启 CAN1/CAN2 接收中断，避免启动阶段 FIFO0 溢出
-  can2.StartRx();
-  vTaskDelete(StartTask_Handler); // 删除启动任务
+	taskEXIT_CRITICAL();
+	can1.StartRx();
+	can2.StartRx();
+	g_boot_stage = (can1.rx_status != HAL_OK) ? 0xE5 :
+	               (can2.rx_status != HAL_OK) ? 0xE6 : 7;
+	vTaskDelete(nullptr);
 }
 int CNT = 0;
 int CNT_1 = 0;
@@ -170,6 +186,7 @@ void MotorUpdateTask(void* pvParameters)
 
 void CanTransimtTask(void* pvParameters)
 {
+	g_can_tx_started = true;
 	(void)pvParameters;
 
 	// board_comm_config.h 中的零输出测试开关独立于运行时安全联锁。

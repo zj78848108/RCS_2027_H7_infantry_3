@@ -5,6 +5,24 @@
 #include "rc.h"
 #include "control.h"
 #define DEG_TO_RAD 0.017453292f  // π / 180
+
+DrivePosLoopConfig g_drive_pos_cfg{};
+
+namespace
+{
+	constexpr float kDriveControlDtSec = 0.002f; // MotorUpdateTask 周期 2 ms (500 Hz)
+	constexpr float kDriveCountsPerRpmTick = (8192.0f / 60.0f) * kDriveControlDtSec;
+
+	int32_t RoundClampedToInt32(float value, int32_t limit)
+	{
+		if (!std::isfinite(value)) return 0;
+		const float bound = static_cast<float>(limit > 0 ? limit : 0);
+		if (value > bound) value = bound;
+		else if (value < -bound) value = -bound;
+		return static_cast<int32_t>(value >= 0.f ? (value + 0.5f) : (value - 0.5f));
+	}
+}
+
 Motor::Motor(const motor_type type, const motor_mode mode, const function_type function, const uint32_t id, PID _speed, PID _position, PID _speed2)
 	: ID(id)
 	, type(type)
@@ -105,6 +123,10 @@ void Motor::Ontimer(uint8_t idata[][8], uint8_t* odata)//idate: receive;odate: t
 		recorded_the_Laps();
 		GetDistanceFromMechanicalAngle();
 		angle[pre] = angle[now];
+		if (mode == POS_VEL)
+		{
+			set_sum_angle = sum_angle;
+		}
 
 		ClearOutput(odata);
 		return;
@@ -214,9 +236,197 @@ void Motor::Ontimer(uint8_t idata[][8], uint8_t* odata)//idate: receive;odate: t
 		current += pid[speed].Delta(setspeed - curspeed);
 		current = setrange(current, maxcurrent);
 	}
-	recorded_the_Laps();
-	GetDistanceFromMechanicalAngle();
-	angle[pre] = angle[now];
+	else if (mode == POS_VEL)
+	{
+		if (!std::isfinite(angle[now]) || angle[now] < 0.f || angle[now] > 8191.f)
+		{
+			ClearOutput(odata);
+			return;
+		}
+		if (!drive_pos_initialized_)
+		{
+			angle[pre] = angle[now];
+			set_sum_angle = sum_angle;
+			pos_target_frac_ = 0.f;
+			pos_err_counts = 0;
+			vel_target_rpm = 0;
+			drive_pos_holding = false;
+			last_drive_setspeed_ = 0;
+			pid[speed].Reset();
+			pid[position].Reset();
+			drive_pos_initialized_ = true;
+		}
+		else
+		{
+			recorded_the_Laps();
+			GetDistanceFromMechanicalAngle();
+			angle[pre] = angle[now];
+		}
+
+		// 失能/急停/台架零输出：同步目标位置到当前位置并清零输出，避免恢复使能瞬间窜车
+		if (drive_hold_inhibit_)
+		{
+			set_sum_angle = sum_angle;
+			ClearOutput(odata);
+			drive_pos_initialized_ = true;
+			return;
+		}
+
+		const int32_t cmd_speed = setrange(setspeed, maxspeed);
+		int32_t target_vel = cmd_speed;
+		bool braking_to_hold = false;
+		const float pos_i_limit = g_drive_pos_cfg.pos_i_limit > 0.f
+			? g_drive_pos_cfg.pos_i_limit : 0.f;
+
+		if (!g_drive_pos_cfg.enable_pos_loop)
+		{
+			// 调试旁路：关闭位置外环时同步目标位置，退化为纯位置式速度环
+			set_sum_angle = sum_angle;
+			pos_target_frac_ = 0.f;
+			pos_err_counts = 0;
+			drive_pos_holding = false;
+			pid[position].Reset();
+			target_vel = cmd_speed;
+		}
+		else if (cmd_speed == 0)
+		{
+			pos_target_frac_ = 0.f;
+			const int32_t engage_rpm = g_drive_pos_cfg.hold_engage_speed_rpm > 0
+				? g_drive_pos_cfg.hold_engage_speed_rpm : 0;
+			if (!drive_pos_holding)
+			{
+				// 减速刹停阶段：目标位置跟随实测位置并钳零速度环积分，避免急停后反向回弹
+				braking_to_hold = true;
+				set_sum_angle = sum_angle;
+				pos_err_counts = 0;
+				pid[position].Reset();
+				if (std::abs(curspeed) <= engage_rpm)
+				{
+					drive_pos_holding = true;
+				}
+				target_vel = 0;
+			}
+			else
+			{
+				// 驻车锁轮阶段：位置外环抵抗斜坡溜车或外力推动
+				int32_t err = static_cast<int32_t>(
+					static_cast<uint32_t>(set_sum_angle) - static_cast<uint32_t>(sum_angle));
+				const int32_t max_err = g_drive_pos_cfg.max_follow_err_counts > 0
+					? g_drive_pos_cfg.max_follow_err_counts : 0;
+				if (max_err > 0)
+				{
+					if (err > max_err)
+					{
+						err = max_err;
+						set_sum_angle = static_cast<int32_t>(
+							static_cast<uint32_t>(sum_angle) + static_cast<uint32_t>(max_err));
+					}
+					else if (err < -max_err)
+					{
+						err = -max_err;
+						set_sum_angle = static_cast<int32_t>(
+							static_cast<uint32_t>(sum_angle) - static_cast<uint32_t>(max_err));
+					}
+				}
+				pos_err_counts = err;
+				const int32_t deadband = g_drive_pos_cfg.hold_deadband_counts > 0
+					? g_drive_pos_cfg.hold_deadband_counts : 0;
+				int32_t pos_corr = 0;
+				if (std::abs(err) > deadband)
+				{
+					const int32_t eff_err = (err > 0) ? (err - deadband) : (err + deadband);
+					const float raw_corr = pid[position].Position(
+						static_cast<float>(eff_err), pos_i_limit);
+					const int32_t max_corr = g_drive_pos_cfg.max_pos_corr_rpm > 0
+						? g_drive_pos_cfg.max_pos_corr_rpm : maxspeed;
+					pos_corr = RoundClampedToInt32(raw_corr, max_corr);
+				}
+				else
+				{
+					pid[position].Reset();
+				}
+				target_vel = setrange(pos_corr, maxspeed);
+			}
+		}
+		else
+		{
+			// 运动跟踪阶段：速度积分生成连续多圈位置目标 + 速度前馈 + 位置外环闭环修正
+			if (drive_pos_holding)
+			{
+				const int32_t start_err = static_cast<int32_t>(
+					static_cast<uint32_t>(set_sum_angle) - static_cast<uint32_t>(sum_angle));
+				const int32_t max_err = g_drive_pos_cfg.max_follow_err_counts > 0
+					? g_drive_pos_cfg.max_follow_err_counts : 0;
+				if (max_err > 0 && std::abs(start_err) > max_err)
+				{
+					set_sum_angle = sum_angle;
+					pid[position].Reset();
+				}
+				drive_pos_holding = false;
+			}
+			else if ((last_drive_setspeed_ > 0 && cmd_speed < 0) ||
+			         (last_drive_setspeed_ < 0 && cmd_speed > 0))
+			{
+				// 方向反转（含舵轮 180° 翻转）：对齐位置目标，防止旧方向残余误差反向拉扯
+				set_sum_angle = sum_angle;
+				pos_target_frac_ = 0.f;
+				pid[position].Reset();
+			}
+
+			const float delta_counts = static_cast<float>(cmd_speed) * kDriveCountsPerRpmTick + pos_target_frac_;
+			const int32_t whole_counts = static_cast<int32_t>(delta_counts);
+			pos_target_frac_ = delta_counts - static_cast<float>(whole_counts);
+			set_sum_angle = static_cast<int32_t>(
+				static_cast<uint32_t>(set_sum_angle) + static_cast<uint32_t>(whole_counts));
+
+			int32_t err = static_cast<int32_t>(
+				static_cast<uint32_t>(set_sum_angle) - static_cast<uint32_t>(sum_angle));
+			const int32_t max_err = g_drive_pos_cfg.max_follow_err_counts > 0
+				? g_drive_pos_cfg.max_follow_err_counts : 0;
+			if (max_err > 0)
+			{
+				if (err > max_err)
+				{
+					err = max_err;
+					set_sum_angle = static_cast<int32_t>(
+						static_cast<uint32_t>(sum_angle) + static_cast<uint32_t>(max_err));
+					pos_target_frac_ = 0.f;
+				}
+				else if (err < -max_err)
+				{
+					err = -max_err;
+					set_sum_angle = static_cast<int32_t>(
+						static_cast<uint32_t>(sum_angle) - static_cast<uint32_t>(max_err));
+					pos_target_frac_ = 0.f;
+				}
+			}
+			pos_err_counts = err;
+
+			const float raw_corr = pid[position].Position(
+				static_cast<float>(err), pos_i_limit);
+			const int32_t max_corr = g_drive_pos_cfg.max_pos_corr_rpm > 0
+				? g_drive_pos_cfg.max_pos_corr_rpm : maxspeed;
+			const int32_t pos_corr = RoundClampedToInt32(raw_corr, max_corr);
+			const int32_t ff_vel = RoundClampedToInt32(
+				static_cast<float>(cmd_speed) * g_drive_pos_cfg.ff_gain, maxspeed);
+			target_vel = setrange(ff_vel + pos_corr, maxspeed);
+		}
+
+		last_drive_setspeed_ = cmd_speed;
+		vel_target_rpm = target_vel;
+
+		const float speed_err = static_cast<float>(target_vel - curspeed);
+		const float speed_i_limit = (!braking_to_hold && g_drive_pos_cfg.speed_i_limit > 0.f)
+			? g_drive_pos_cfg.speed_i_limit : 0.f;
+		const float raw_current = pid[speed].Position(speed_err, speed_i_limit);
+		current = RoundClampedToInt32(raw_current, maxcurrent);
+	}
+	if (mode != POS_VEL)
+	{
+		recorded_the_Laps();
+		GetDistanceFromMechanicalAngle();
+		angle[pre] = angle[now];
+	}
 	current = setrange(current, maxcurrent);
 	odata[trainsmit_or_receive_ID * 2] = (current & 0xff00) >> 8;//高八位
 	odata[trainsmit_or_receive_ID * 2 + 1] = current & 0x00ff;
@@ -327,10 +537,24 @@ bool Motor::IsFeedbackFresh(TickType_t current_tick, TickType_t timeout_ticks) c
 	return elapsed_ticks <= timeout_ticks;
 }
 
+void Motor::SetDriveHoldInhibit(bool inhibit) {
+	drive_hold_inhibit_ = inhibit;
+}
+
+bool Motor::IsDriveHoldInhibited() const {
+	return drive_hold_inhibit_;
+}
+
 void Motor::ClearOutput(uint8_t* output_data) {
 	setspeed = 0;
 	setcurrent = 0;
 	current = 0;
+	pos_err_counts = 0;
+	vel_target_rpm = 0;
+	drive_pos_holding = false;
+	pos_target_frac_ = 0.f;
+	last_drive_setspeed_ = 0;
+	drive_pos_initialized_ = false;
 
 	pid[speed].Reset();
 	pid[position].Reset();

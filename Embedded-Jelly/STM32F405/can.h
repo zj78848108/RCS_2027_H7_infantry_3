@@ -36,10 +36,17 @@ class CAN
 public:
 
 	uint8_t can_number;
-	void Init(CAN_TypeDef *instance);
+	bool Init(CAN_TypeDef *instance);
 	void InitFilter();
 	void StartRx();
 	void RecoverRx();
+	// HAL status: 0xFF = not attempted. rx_status tracks start/recovery.
+	volatile uint32_t init_status = 0xFF;
+	volatile uint32_t filter_status = 0xFF;
+	volatile uint32_t rx_status = 0xFF;
+	volatile uint32_t rx_count = 0;
+	volatile uint32_t rx_recovery_count = 0;
+	volatile uint32_t last_rx_error = 0;
 	HAL_StatusTypeDef Transmit(const uint32_t ID, const uint8_t* const pData, const uint8_t len = 8);
 	uint8_t data[12][8];
 	volatile TickType_t feedback_tick[12]{};

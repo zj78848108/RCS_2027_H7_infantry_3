@@ -20,10 +20,11 @@
 #include "board_comm.h"
 // Keep CAN1 in feedback ID order: taskslist.cpp indexes feedback timestamps by slot.
 Motor can1_motor[CAN1_MOTOR_NUM] = {
-    Motor(M3508, SPD, chassis, ID1, PID(1.5f, 0.f, 0.5f, 0.f)), // LF
-    Motor(M3508, SPD, chassis, ID2, PID(1.5f, 0.f, 0.5f, 0.f)), // RF
-    Motor(M3508, SPD, chassis, ID3, PID(1.5f, 0.f, 0.5f, 0.f)), // RB
-    Motor(M3508, SPD, chassis, ID4, PID(1.5f, 0.f, 0.5f, 0.f)), // LB
+    // M3508 (Scheme C: 速度前馈 + 多圈位置外环 + 位置式速度内环): speed PID, then position PID.
+    Motor(M3508, POS_VEL, chassis, ID1, PID(10.f, 0.05f, 0.f, 0.f), PID(0.05f, 0.f, 0.f, 0.f)), // LF
+    Motor(M3508, POS_VEL, chassis, ID2, PID(10.f, 0.05f, 0.f, 0.f), PID(0.05f, 0.f, 0.f, 0.f)), // RF
+    Motor(M3508, POS_VEL, chassis, ID3, PID(10.f, 0.05f, 0.f, 0.f), PID(0.05f, 0.f, 0.f, 0.f)), // RB
+    Motor(M3508, POS_VEL, chassis, ID4, PID(10.f, 0.05f, 0.f, 0.f), PID(0.05f, 0.f, 0.f, 0.f)), // LB
     // M6020: speed PID, then position PID.
     Motor(M6020, POS, chassis, ID5, PID(40.f, 0.f, 1.5f, 0.f), PID(20.f, 0.f, 0.f, 0.f)), // RF
     Motor(M6020, POS, chassis, ID6, PID(40.f, 0.f, 1.5f, 0.f), PID(20.f, 0.f, 0.f, 0.f)), // LF
@@ -76,9 +77,11 @@ static void IMU_CanQueueInit()
 
 int main(void)
 {
+    g_boot_stage = 1;
     HAL_Init();
     SystemClockConfig();
     delay.Init(168);
+    g_boot_stage = 2;
 
     // 保留 CAN 队列初始化接口（当前串口方案不启用）
     // IMU_CanQueueInit();
@@ -86,8 +89,17 @@ int main(void)
     // 先初始化双板通信队列与状态机，再启动 CAN2 中断，避免首批 0x312/0x313 无处分发。
     BoardComm_Init();
 
-    can1.Init(CAN1);
-    can2.Init(CAN2);
+    // No application tasks or motor commands if hardware setup failed.
+    g_boot_stage = 3;
+    if (!can1.Init(CAN1)) {
+        g_boot_stage = 0xE1;
+        for (;;) {}
+    }
+    g_boot_stage = 4;
+    if (!can2.Init(CAN2)) {
+        g_boot_stage = 0xE2;
+        for (;;) {}
+    }
 
     timer.Init(BASE, TIM3, 1000).BaseInit();
 
@@ -122,6 +134,7 @@ int main(void)
 
     powerLimiter.Init(g_powerMotors, 60.0f);
     heatLimiter.Init();
+    g_boot_stage = 5;
     task.Init();
 
     for (;;);

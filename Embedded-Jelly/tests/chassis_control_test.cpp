@@ -1522,7 +1522,7 @@ void TestShooterTimersSurviveTickWrap()
 }
 void TestMotorEmergencyAndOverheatClearOutputBeforePid()
 {
-    const motor_mode modes[] = {SPD, POS, POS_IMU, SPD_SHOOT, ACE};
+    const motor_mode modes[] = {SPD, POS, POS_IMU, SPD_SHOOT, ACE, POS_VEL};
     for (motor_mode mode : modes) {
         for (unsigned int fault = 0; fault < 3; ++fault) {
             Motor motor(M6020, mode, chassis, ID5, PID(10.f, 0.f, 0.f), PID(2.f, 0.f, 0.f));
@@ -1708,6 +1708,78 @@ void TestBoardClampsVelocityAndAngularRateLocally()
     Near(ctrl.chassis.speedz, BOARD_CHASSIS_MAX_ANGULAR_RAD_S);
     CHECK(fixture.motors[0].setspeed != 0);
 }
+
+void WriteMotorFeedback(uint8_t (&feedback)[CAN1_MOTOR_NUM][8], uint32_t id,
+                        uint16_t angle_count, int16_t rpm, uint8_t temp = 25)
+{
+    const uint32_t slot = id - ID1;
+    feedback[slot][0] = static_cast<uint8_t>((angle_count >> 8) & 0xFF);
+    feedback[slot][1] = static_cast<uint8_t>(angle_count & 0xFF);
+    feedback[slot][2] = static_cast<uint8_t>((static_cast<uint16_t>(rpm) >> 8) & 0xFF);
+    feedback[slot][3] = static_cast<uint8_t>(static_cast<uint16_t>(rpm) & 0xFF);
+    feedback[slot][6] = temp;
+}
+
+void TestPosVelMotionBrakeHoldAndInhibit()
+{
+    g_drive_pos_cfg = DrivePosLoopConfig{};
+    rc.rc.pause_key = 0;
+    Motor motor(M3508, POS_VEL, chassis, ID1,
+                PID(10.f, 0.05f, 0.f, 0.f), PID(0.05f, 0.f, 0.f, 0.f));
+    uint8_t feedback[CAN1_MOTOR_NUM][8]{};
+    uint8_t output[16]{};
+
+    // 1. 首帧对齐：零速静止不产生启动跳变
+    WriteMotorFeedback(feedback, ID1, 1000, 0);
+    motor.setspeed = 0;
+    motor.Ontimer(feedback, output);
+    CHECK(motor.sum_angle == 0 && motor.set_sum_angle == 0);
+    CHECK(motor.current == 0 && motor.drive_pos_holding);
+
+    // 2. 驻车锁轮：受外力偏离超过死区后输出反向抵抗力矩
+    WriteMotorFeedback(feedback, ID1, 1300, 0);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.sum_angle == 300 && motor.pos_err_counts == -300);
+    CHECK(motor.vel_target_rpm < 0 && motor.current < 0);
+
+    // 3. 运动跟踪与换向对齐
+    motor.setspeed = 1000;
+    WriteMotorFeedback(feedback, ID1, 1300, 800);
+    motor.Ontimer(feedback, output);
+    CHECK(!motor.drive_pos_holding && motor.vel_target_rpm > 0 && motor.current > 0);
+    motor.setspeed = -1000;
+    WriteMotorFeedback(feedback, ID1, 1400, 500);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.pos_err_counts < 0 && motor.vel_target_rpm < 0);
+
+    // 4. 高速刹停防积分饱和：刹停后停稳瞬间不应残留反向积分冲击
+    motor.setspeed = 1500;
+    for (int i = 0; i < 10; ++i) {
+        WriteMotorFeedback(feedback, ID1, static_cast<uint16_t>((1400 + i * 200) & 8191), 1500);
+        motor.Ontimer(feedback, output);
+    }
+    motor.setspeed = 0;
+    for (int i = 0; i < 30; ++i) {
+        WriteMotorFeedback(feedback, ID1, static_cast<uint16_t>((3400 + i * 100) & 8191), 1500 - i * 45);
+        motor.Ontimer(feedback, output);
+        CHECK(!motor.drive_pos_holding);
+    }
+    WriteMotorFeedback(feedback, ID1, 6400, 0);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.drive_pos_holding && motor.current == 0);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.drive_pos_holding && motor.current == 0);
+
+    // 5. 失能抑制：同步目标位置并清零输出，恢复使能后无跳变
+    motor.SetDriveHoldInhibit(true);
+    WriteMotorFeedback(feedback, ID1, 6900, 0);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.current == 0 && motor.set_sum_angle == motor.sum_angle);
+    CHECK(output[0] == 0 && output[1] == 0);
+    motor.SetDriveHoldInhibit(false);
+    motor.Ontimer(feedback, output);
+    CHECK(motor.current == 0 && motor.drive_pos_holding);
+}
 } // namespace
 
 int main()
@@ -1789,7 +1861,8 @@ int main()
         {"board_zero_velocity_holds_steer_targets", TestBoardZeroVelocityHoldsSteerTargetsAndStopsDrives},
         {"board_stale_feedback_or_overheat_stops", TestBoardStaleFeedbackOrOverheatStopsAllDrives},
         {"board_missing_motor_pointer_stops", TestBoardMissingMotorPointerStopsAllDrives},
-        {"board_local_velocity_and_rate_clamp", TestBoardClampsVelocityAndAngularRateLocally}
+        {"board_local_velocity_and_rate_clamp", TestBoardClampsVelocityAndAngularRateLocally},
+        {"pos_vel_motion_brake_hold_and_inhibit", TestPosVelMotionBrakeHoldAndInhibit}
     };
     unsigned int passed = 0, failed = 0;
     for (const auto& test : tests) {

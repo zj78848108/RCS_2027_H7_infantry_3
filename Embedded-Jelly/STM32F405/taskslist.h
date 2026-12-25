@@ -3,6 +3,9 @@
 #include "task.h"
 
 
+extern volatile uint32_t g_boot_stage;
+extern volatile bool g_can_tx_started;
+
 class TASK
 {
 public:

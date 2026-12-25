@@ -148,8 +148,10 @@ typedef struct
 #define GIMBAL_PITCH_BIG_P_MAX          12.5f    /* rad (与大 Pitch 上位机 PMAX=12.5 一致) */
 #define GIMBAL_PITCH_BIG_V_MAX          4.0f     /* rad/s (与大 Pitch 上位机 VMAX=4 一致) */
 #define GIMBAL_PITCH_BIG_T_MAX          10.0f    /* N*m (与大 Pitch 上位机 TMAX=10 一致) */
-#define GIMBAL_PITCH_BIG_MIN_RAD        (0.10f)  /* 折叠/钻洞保守下限 (rad，实测底限位 0.01，钻洞 0.06) */
-#define GIMBAL_PITCH_BIG_DEPLOY_POS_RAD (1.33f)  /* 展开目标位置 (rad) */
+#define GIMBAL_PITCH_BIG_SOFT_MIN_RAD     (-0.10f) /* 大 Pitch 编码器/MIT 软下限保护 (rad，允许零点偏负时顺利落入卸力区) */
+#define GIMBAL_PITCH_BIG_MIN_RAD          (-0.04f) /* 折叠规划目标下限 (rad，略低于 -0.02 卸力阈值，确保可靠触发坐底卸力) */
+#define GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD (-0.02f) /* 折叠到位进入柔和泄力坐底阈值 (rad) */
+#define GIMBAL_PITCH_BIG_DEPLOY_POS_RAD   (1.33f)  /* 展开目标位置 (rad) */
 #define GIMBAL_PITCH_BIG_MAX_RAD        (1.34f)  /* 垂直竖直展开机械限位 (rad，实测 1.34) */
 #define GIMBAL_PITCH_BIG_HOLD_ENTER_RAD (1.30f)  /* 进入顶限位纯力矩保持阈值 (rad，距 1.34 留 0.04 裕量) */
 #define GIMBAL_PITCH_BIG_HOLD_EXIT_RAD  (1.26f)  /* 退出保持迟滞阈值 (rad，0.04 rad 迟滞防抖) */
@@ -157,7 +159,7 @@ typedef struct
 #define GIMBAL_PITCH_BIG_GRAV_FF_NM      (4.37f)  /* 大 Pitch 自身重力臂幅值 Kg1 (N*m，二连杆三点拟合) */
 #define GIMBAL_PITCH_BIG_GRAV_OFFSET_RAD (0.270f) /* 大 Pitch 质心偏置角 p0 (rad，约 15.5°，与小 Pitch 耦合分离后一致) */
 #define GIMBAL_PITCH_BIG_RAMP_RATE_RAD_S (2.6f)   /* 默认上升展开最大速度 (rad/s，约 0.55s，Watch 可调 0.3~3.5) */
-#define GIMBAL_PITCH_BIG_FOLD_RATE_RAD_S (1.5f)   /* 默认下落趴低最大速度 (rad/s，Watch 可调 0.3~3.5) */
+#define GIMBAL_PITCH_BIG_FOLD_RATE_RAD_S (1.9f)   /* 默认下落趴低最大速度 (rad/s，Watch 可调 0.3~3.5) */
 #define GIMBAL_PITCH_BIG_RAMP_MAX_RAD_S  (3.5f)   /* 展开/趴低速度上限 (rad/s，留出 VMAX=4.0 安全裕量) */
 #define GIMBAL_PITCH_BIG_RAMP_ACC_UP     (18.0f)  /* 上升展开梯形加减速 (rad/s^2) */
 #define GIMBAL_PITCH_BIG_RAMP_ACC_DOWN   (10.0f)  /* 下落趴低梯形加减速 (rad/s^2)，提前平缓刹停防砸底 */
@@ -267,7 +269,7 @@ extern Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg;
 extern volatile uint8_t g_gimbal_big_pitch_deploy_enable; /* 0: 锁零力矩; 1: 展开到 1.35rad 并用 2.0Nm 顶紧限位 */
 extern volatile float g_gimbal_big_pitch_deploy_pos;      /* 展开目标编码器角 (rad, 默认 1.33) */
 extern volatile float g_gimbal_big_pitch_ramp_rate;       /* 上升展开速度 (rad/s, 默认 2.6, 范围 0.3~3.5) */
-extern volatile float g_gimbal_big_pitch_fold_rate;       /* 下落趴低速度 (rad/s, 默认 1.6, 范围 0.3~3.5) */
+extern volatile float g_gimbal_big_pitch_fold_rate;       /* 下落趴低速度 (rad/s, 默认 1.9, 范围 0.3~3.5) */
 extern volatile float g_gimbal_big_pitch_deploy_kp;       /* 展开阶段 MIT Kp (默认 10.0) */
 extern volatile float g_gimbal_big_pitch_deploy_kd;       /* 展开阶段 MIT Kd (默认 0.8) */
 extern volatile float g_gimbal_big_pitch_deploy_ff;       /* 展开阶段前馈力矩 (N*m, 默认 0.5) */

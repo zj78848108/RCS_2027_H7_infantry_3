@@ -462,10 +462,11 @@ static void TestFoldYaw(void)
         float pos = home + 0.4f;
         for (unsigned t = 0; t <= 500; t += 5) {
             CHECK(FoldYawStep(&y, 1, pos, 0, true, true, 12.5f, tol, t));
-            CHECK(fabsf(y.ref - pos) <= 0.00501f);
+            CHECK(fabsf(y.ref - pos) <= FOLD_MAX_STEP_RAD + 0.00001f);
+            CHECK(fabsf(y.vel) <= FOLD_MAX_VEL_RAD_S + 0.0001f);
             pos = y.ref;
         }
-        CHECK(y.aligned && Near(y.ref, home, 0.00001f));
+        CHECK(y.aligned && Near(y.ref, home, 0.00001f) && Near(y.vel, 0.0f, 0.0001f));
         CHECK(FoldYawStep(&y, 1, pos, 0, true, false, 12.5f, tol, 505));
         CHECK(y.aligned && Near(y.ref, pos, 0.00001f));
         CHECK(!FoldYawStep(&y, 1, pos + 0.08f, 0, true, false, 12.5f, tol, 510));
@@ -482,6 +483,25 @@ static void TestFoldYaw(void)
     CHECK(y.fault && !y.aligned);
     y = (FoldYaw){0};
     CHECK(!FoldYawStep(&y, 0, 12.4f, 0, true, true, 12.5f, tol, 0));
+    /* Long move reaches 2.0 rad/s cruise and smoothly decelerates to 0 at home. */
+    y = (FoldYaw){0};
+    {
+        float pos = 2.0f;
+        float peak_vel = 0.0f;
+        for (unsigned t = 0; t <= 1500; t += 5) {
+            CHECK(FoldYawStep(&y, 0.0f, pos, 0.0f, true, true, 12.5f, tol, t));
+            if (fabsf(y.vel) > peak_vel) peak_vel = fabsf(y.vel);
+            pos = y.ref;
+        }
+        CHECK(Near(peak_vel, FOLD_MAX_VEL_RAD_S, 0.01f));
+        CHECK(y.aligned && Near(y.ref, 0.0f, 0.00001f) && Near(y.vel, 0.0f, 0.0001f));
+    }
+    /* Physical stall clamps lead at FOLD_MAX_LEAD_RAD and drops feedforward vel to 0. */
+    y = (FoldYaw){0};
+    for (unsigned t = 0; t <= 500; t += 5) {
+        CHECK(FoldYawStep(&y, 0.0f, 1.0f, 0.0f, true, true, 12.5f, tol, t));
+    }
+    CHECK(Near(y.ref, 1.0f - FOLD_MAX_LEAD_RAD, 0.0001f) && Near(y.vel, 0.0f, 0.0001f) && !y.aligned);
 }
 
 int main(void)

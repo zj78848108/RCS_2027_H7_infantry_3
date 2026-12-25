@@ -11,6 +11,7 @@
 #include <vector>
 
 CAN can1;
+volatile bool g_can_tx_started = false;
 static TickType_t test_now = 1000;
 static bool test_zero_output = false;
 static bool test_board_output_inhibited = false;

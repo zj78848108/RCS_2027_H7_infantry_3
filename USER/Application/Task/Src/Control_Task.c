@@ -37,7 +37,7 @@
 
 /* Original mouse/keyboard branch stays disabled. UART5 has no control authority. */
 #define CONTROL_REMOTE_ONLY 1U
-volatile uint8_t g_vt03_autoaim_toggle_mode = 0U; /* 0 hold, 1 toggle */
+volatile uint8_t g_vt03_autoaim_toggle_mode = 1U; /* 0 hold, 1 toggle */
 volatile uint8_t g_vt03_friction_enabled, g_vt03_autoaim_enabled;
 volatile uint8_t g_vt03_trigger_pressed, g_vt03_spin_enabled;
 static RemoteState s_remote;
@@ -69,7 +69,7 @@ typedef enum
 } DR16_Ctrl_State_e;
 
 /* VT03 摇杆满杆云台角速度（保留原 Watch 变量名）。 */
-volatile float g_dr16_yaw_rate_deg_s = 80.0f;
+volatile float g_dr16_yaw_rate_deg_s = 130.0f;
 volatile float g_dr16_pitch_rate_deg_s = 80.0f;
 volatile float g_dr16_yaw_acc_lpf_alpha = 0.35f; /* Yaw 指令加速度一阶低通系数 (200Hz 下 0.35 约 17Hz 截止) */
 volatile DR16_Ctrl_State_e g_dr16_ctrl_state = DR16_CTRL_OFFLINE;
@@ -482,7 +482,9 @@ static void VT03_ControlSet(void)
             low_locked = false;
             attitude_t *imu = INS_GetOutput();
             gimbal_cmd_send.yaw = imu->YawTotalAngleRad;
-            gimbal_cmd_send.pitch = Control_ClampPitchRad(imu->PitchRad);
+            gimbal_cmd_send.pitch = (last_gimbal_mode == GIMBAL_FREE_MODE ||
+                                     last_gimbal_mode == GIMBAL_YAW_DAMP)
+                ? 0.0f : Control_ClampPitchRad(imu->PitchRad);
             s_dr16_prev_yaw_vel_rad_s = 0.0f;
             s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
             s_dr16_yaw_lock_captured = 0U;
@@ -504,6 +506,7 @@ static void VT03_ControlSet(void)
             }
             gimbal_cmd_send.gimbal_mode = low_locked ? GIMBAL_FREE_MODE : GIMBAL_YAW_DAMP;
             gimbal_cmd_send.yaw = low_locked ? low_yaw : 0.0f;
+            gimbal_cmd_send.pitch = 0.0f;
         }
         const bool deploy = s_remote.mode != RC_HOLD || s_remote.deploy_in_hold;
         gimbal_cmd_send.big_pitch_state = deploy && big_pos_ok && yaw_enc_ok
@@ -606,20 +609,14 @@ static void VT03_ControlSet(void)
         if (s_dr16_last_state != DR16_CTRL_MANUAL_FOLD)
         {
             gimbal_cmd_send.yaw = imu->YawTotalAngleRad;
-            if (s_dr16_last_state != DR16_CTRL_MANUAL_DEPLOY)
-            {
-                gimbal_cmd_send.pitch = Control_ClampPitchRad(imu->PitchRad);
-            }
             s_dr16_prev_yaw_vel_rad_s = 0.0f;
             s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
             s_dr16_yaw_lock_captured = 0U;
             VisionAimTracker_Reset();
         }
 
-        /* 折叠期间仅允许右摇杆 ch1 微调小 Pitch，右横 ch0 留给车体系底盘旋转 */
-        int16_t ch1 = DR16_ApplyDeadband(s_input.rc.ch_1);
-        float pitch_vel_cmd_rad_s = -((float)ch1 / 660.0f) * (g_dr16_pitch_rate_deg_s * DegreesToRadians);
-        gimbal_cmd_send.pitch = Control_ClampPitchRad(gimbal_cmd_send.pitch + pitch_vel_cmd_rad_s * CONTROL_TASK_PERIOD_S);
+        /* 展开到折叠及折叠后，小 Pitch 始终保持 IMU 目标角 0°（水平），屏蔽 ch1 微调 */
+        gimbal_cmd_send.pitch = 0.0f;
 
         const bool tracking = FoldYawStep(&s_fold_yaw, s_dr16_yaw_boot_enc_rad,
             yaw_pos, yaw_speed, yaw_enc_ok && big_pos_ok && s_dr16_yaw_boot_captured,
@@ -627,9 +624,9 @@ static void VT03_ControlSet(void)
         const gimbal_mode_e fold_yaw_mode = tracking ? GIMBAL_FREE_MODE : GIMBAL_YAW_DAMP;
         gimbal_cmd_send.yaw = tracking ? s_fold_yaw.ref : 0.0f;
 
-        gimbal_cmd_send.yaw_vel = 0.0f;
+        gimbal_cmd_send.yaw_vel = tracking ? s_fold_yaw.vel : 0.0f;
         gimbal_cmd_send.yaw_acc = 0.0f;
-        gimbal_cmd_send.pitch_vel = pitch_vel_cmd_rad_s;
+        gimbal_cmd_send.pitch_vel = 0.0f;
         gimbal_cmd_send.pitch_acc = 0.0f;
         gimbal_cmd_send.gimbal_mode = fold_yaw_mode;
         g_dr16_fold_block_mask = (uint8_t)((!s_fold_yaw.aligned ? 1U : 0U) |
@@ -654,7 +651,9 @@ static void VT03_ControlSet(void)
         if ((s_dr16_last_state != DR16_CTRL_MANUAL_DEPLOY) && (s_dr16_last_state != DR16_CTRL_MANUAL_FOLD))
         {
             gimbal_cmd_send.yaw = imu->YawTotalAngleRad;
-            gimbal_cmd_send.pitch = Control_ClampPitchRad(imu->PitchRad);
+            gimbal_cmd_send.pitch = (last_gimbal_mode == GIMBAL_FREE_MODE ||
+                                     last_gimbal_mode == GIMBAL_YAW_DAMP)
+                ? 0.0f : Control_ClampPitchRad(imu->PitchRad);
             s_dr16_prev_yaw_vel_rad_s = 0.0f;
             s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
             s_dr16_yaw_lock_captured = 0U;
@@ -662,8 +661,9 @@ static void VT03_ControlSet(void)
         }
         else if (last_gimbal_mode == GIMBAL_FREE_MODE || last_gimbal_mode == GIMBAL_YAW_DAMP)
         {
-            /* 从折叠 MIT 编码器锁角切回 IMU 闭环时，无缝同步当前 IMU 角度防突跳 */
+            /* 从折叠 MIT 编码器锁角切回 IMU 闭环时，无缝同步当前 IMU 角度防突跳，小 Pitch 保持 0° */
             gimbal_cmd_send.yaw = imu->YawTotalAngleRad;
+            gimbal_cmd_send.pitch = 0.0f;
             s_dr16_prev_yaw_vel_rad_s = 0.0f;
             s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
         }
@@ -1234,7 +1234,7 @@ static void BoardComm_UpdateDriveCommand(void)
     const bool gimbal_ready = (linked || body_debug) && rc_online && gimbal_enabled;
     const bool auto_aim = s_remote.aim;
     const bool folded = big_pos_ok && g_dr16_fold_block_mask == 0U &&
-        pitch_big_dm_motor->Data.Position <= GIMBAL_PITCH_BIG_MIN_RAD + 0.05f &&
+        pitch_big_dm_motor->Data.Position <= GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD &&
         fabsf(pitch_big_dm_motor->Data.Velocity) <= 0.20f;
     const bool interlock_ok = body_debug ? folded : yaw_unfolded;
 

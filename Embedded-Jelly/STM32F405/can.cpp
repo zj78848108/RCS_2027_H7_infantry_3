@@ -21,7 +21,7 @@ static uint8_t ResolveDmMotorId(const uint8_t* data)
     return 0;
 }
 
-void CAN::Init(CAN_TypeDef* instance)
+bool CAN::Init(CAN_TypeDef* instance)
 {
     hcan.Instance = instance;
 
@@ -49,13 +49,15 @@ void CAN::Init(CAN_TypeDef* instance)
     hcan.Init.RFLM = DISABLE;
     hcan.Init.TXFP = DISABLE;
 
-    HAL_CAN_Init(&hcan);
-
+    init_status = HAL_CAN_Init(&hcan);
+    if (init_status != HAL_OK) return false;
     InitFilter();
+    if (filter_status != HAL_OK) return false;
 
     if (TxMutex == nullptr) {
         TxMutex = xSemaphoreCreateMutex();
     }
+    return TxMutex != nullptr;
 }
 
 void CAN::StartRx()
@@ -63,13 +65,20 @@ void CAN::StartRx()
     if (hcan.Instance == nullptr) {
         return;
     }
+    // FIFO0 may already be pending. Finish initial arming before its ISR runs.
+    taskENTER_CRITICAL();
     RecoverRx();
+    taskEXIT_CRITICAL();
 }
 
 void CAN::RecoverRx()
 {
     if (hcan.Instance == nullptr) {
         return;
+    }
+    if (rx_status != 0xFFU) {
+        ++rx_recovery_count;
+        last_rx_error = hcan.ErrorCode;
     }
     __HAL_CAN_CLEAR_FLAG(&hcan, CAN_FLAG_FOV0);
     __HAL_CAN_CLEAR_FLAG(&hcan, CAN_FLAG_FF0);
@@ -80,7 +89,7 @@ void CAN::RecoverRx()
     }
     __HAL_UNLOCK(&hcan);
     __HAL_CAN_ENABLE_IT(&hcan, CAN_IT_FMP0);
-    (void)HAL_CAN_Receive_IT(&hcan, CAN_FIFO0);
+    rx_status = HAL_CAN_Receive_IT(&hcan, CAN_FIFO0);
 }
 
 void CAN::InitFilter()
@@ -110,7 +119,7 @@ void CAN::InitFilter()
     CAN_FilterConfigStructure.FilterActivation = ENABLE;
     CAN_FilterConfigStructure.BankNumber = 14;
 
-    HAL_CAN_ConfigFilter(&hcan, &CAN_FilterConfigStructure);
+    filter_status = HAL_CAN_ConfigFilter(&hcan, &CAN_FilterConfigStructure);
 
     hcan.pTxMsg = &TxMessage;
     hcan.pRxMsg = &RxMessage;
@@ -256,6 +265,7 @@ void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
     // ========== CAN1 ==========
     if (hcan == &can1.hcan)
     {
+        ++can1.rx_count;
         if (hcan->pRxMsg->IDE == CAN_ID_STD &&
             hcan->pRxMsg->RTR == CAN_RTR_DATA &&
             hcan->pRxMsg->DLC == 8 &&
@@ -275,6 +285,7 @@ void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan)
     // ========== CAN2 ==========
     if (hcan == &can2.hcan)
     {
+        ++can2.rx_count;
         error = HAL_CAN_GetError(&can2.hcan);
         // 双板通信：0x312/0x313/0x314/0x316 由 board_comm 环形队列交给 ControlTask 处理，
         // 不能再落入下面按 Byte0 低四位猜测 DM 电机 ID 的旧逻辑。

@@ -58,7 +58,7 @@
           <Enabled>false</Enabled>
         </Breakpoint>
         <Plot>false</Plot>
-        <IsCollapsed>true</IsCollapsed>
+        <IsCollapsed>false</IsCollapsed>
         <IsFavorite>false</IsFavorite>
       </LiveVariable>
       <LiveVariable>
@@ -277,12 +277,60 @@
         <IsCollapsed>false</IsCollapsed>
         <IsFavorite>false</IsFavorite>
       </LiveVariable>
+      <LiveVariable>
+        <Expression>yaw_dm_motor-&gt;Data.Position</Expression>
+        <Type>com.sysprogs.types.builtin.Float32</Type>
+        <Enabled>true</Enabled>
+        <Breakpoint>
+          <ComparisonMode>Equals</ComparisonMode>
+          <Enabled>false</Enabled>
+        </Breakpoint>
+        <Plot>false</Plot>
+        <IsCollapsed>false</IsCollapsed>
+        <IsFavorite>false</IsFavorite>
+      </LiveVariable>
+      <LiveVariable>
+        <Expression>yaw_dm_motor-&gt;Data.Velocity</Expression>
+        <Type>com.sysprogs.types.builtin.Float32</Type>
+        <Enabled>true</Enabled>
+        <Breakpoint>
+          <ComparisonMode>Equals</ComparisonMode>
+          <Enabled>false</Enabled>
+        </Breakpoint>
+        <Plot>false</Plot>
+        <IsCollapsed>false</IsCollapsed>
+        <IsFavorite>false</IsFavorite>
+      </LiveVariable>
+      <LiveVariable>
+        <Expression>g_board_comm_feedback.rx_count</Expression>
+        <Type>com.sysprogs.types.builtin.UInt32</Type>
+        <Enabled>true</Enabled>
+        <Breakpoint>
+          <ComparisonMode>Equals</ComparisonMode>
+          <Enabled>false</Enabled>
+        </Breakpoint>
+        <Plot>false</Plot>
+        <IsCollapsed>false</IsCollapsed>
+        <IsFavorite>false</IsFavorite>
+      </LiveVariable>
     </LiveVariables>
     <LoadGlobalsWithoutConfirmation>false</LoadGlobalsWithoutConfirmation>
     <NestedLiveVariables>
       <NestedVariableSettingsCollection>
         <ID>com.sysprogs.AllGlobals</ID>
-        <Variables />
+        <Variables>
+          <LiveVariable>
+            <Expression>g_gimbal_big_pitch_dbg</Expression>
+            <Enabled>true</Enabled>
+            <Breakpoint>
+              <ComparisonMode>Equals</ComparisonMode>
+              <Enabled>false</Enabled>
+            </Breakpoint>
+            <Plot>false</Plot>
+            <IsCollapsed>false</IsCollapsed>
+            <IsFavorite>false</IsFavorite>
+          </LiveVariable>
+        </Variables>
       </NestedVariableSettingsCollection>
       <NestedVariableSettingsCollection>
         <ID>com.sysprogs.SpecificVariables</ID>
@@ -294,7 +342,7 @@
       </NestedVariableSettingsCollection>
     </NestedLiveVariables>
     <LiveVariablePreferences>
-      <ViewMode>SpecificVariables</ViewMode>
+      <ViewMode>AllGlobals</ViewMode>
       <FavoritesOnly>false</FavoritesOnly>
     </LiveVariablePreferences>
     <Suggestions />

@@ -335,20 +335,16 @@ void CONTROL::CHASSIS::Update()
 		for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
 		{
 			Motor* drive = ctrl.chassis_motor[DRIVE_LF + i];
-			if (drive != nullptr) drive->setspeed = 0;
+			if (drive != nullptr)
+			{
+				drive->setspeed = 0;
+				drive->SetDriveHoldInhibit(true);
+			}
 		}
 	};
 
 	const TickType_t current_tick = xTaskGetTickCount();
 	const TickType_t timeout_ticks = pdMS_TO_TICKS(50);
-
-
-	// 计算期间先禁止驱动；四轮全部算完后才提交新目标。
-	for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
-	{
-		Motor* drive = ctrl.chassis_motor[DRIVE_LF + i];
-		if (drive != nullptr) drive->setspeed = 0;
-	}
 
 	const TickType_t rc_timeout_ticks = pdMS_TO_TICKS(50);
 
@@ -398,20 +394,29 @@ void CONTROL::CHASSIS::Update()
 		return;
 	}
 
-	if (velocity.vx == 0.f && velocity.vy == 0.f && velocity.wz == 0.f)	return; //零速处理，不更新电机目标，避免抖动
+	if (velocity.vx == 0.f && velocity.vy == 0.f && velocity.wz == 0.f)
+	{
+		for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
+		{
+			ctrl.chassis_motor[DRIVE_LF + i]->setspeed = 0;
+			ctrl.chassis_motor[DRIVE_LF + i]->SetDriveHoldInhibit(false);
+		}
+		return; //零速处理，保持舵向，驱动进入位置环驻车锁轮
+	}
 
 	// 转速已经过同比限幅及余弦补偿；转向目标已经换算为编码器计数。
 	for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
 	{
 		ctrl.chassis_motor[DRIVE_LF + i]->setspeed = static_cast<int32_t>(commands[i].drive_rpm);
+		ctrl.chassis_motor[DRIVE_LF + i]->SetDriveHoldInhibit(false);
 		ctrl.chassis_motor[STEER_LF + i]->setangle = commands[i].steer_count;
 	}
 }
 
 void CONTROL::CHASSIS::UpdateFromBoard(const BoardControlOutput& command)
 {
-	// 与本地 SBUS 路径相同的失效安全：先清驱动目标，再验证全部反馈后一次性提交。
-	const auto stop_chassis = [this]()
+	// 与本地 SBUS 路径相同的失效安全：全部验证通过后再一次性提交新目标。
+	const auto stop_chassis = [this](bool inhibit_hold)
 	{
 		speedx = 0.f;
 		speedy = 0.f;
@@ -419,23 +424,23 @@ void CONTROL::CHASSIS::UpdateFromBoard(const BoardControlOutput& command)
 		for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
 		{
 			Motor* drive = ctrl.chassis_motor[DRIVE_LF + i];
-			if (drive != nullptr) drive->setspeed = 0;
+			if (drive != nullptr)
+			{
+				drive->setspeed = 0;
+				drive->SetDriveHoldInhibit(inhibit_hold);
+			}
 		}
 	};
 
-	for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
-	{
-		Motor* drive = ctrl.chassis_motor[DRIVE_LF + i];
-		if (drive != nullptr) drive->setspeed = 0;
-	}
-
 	// torque_inhibited / zero_drive 由双板状态机在失能、急停锁存、20~50 ms 停车窗口给出。
-	if (command.torque_inhibited || command.zero_drive ||
-		command.mode == BOARD_CHASSIS_MODE_ZERO_FORCE ||
+	const bool inhibit_hold = command.torque_inhibited ||
+		(!command.zero_drive && command.mode == BOARD_CHASSIS_MODE_ZERO_FORCE) ||
 		command.mode > BOARD_CHASSIS_MODE_MAX ||
-		!std::isfinite(command.vx_mm_s) || !std::isfinite(command.vy_mm_s) || !std::isfinite(command.wz_rad_s))
+		!std::isfinite(command.vx_mm_s) || !std::isfinite(command.vy_mm_s) || !std::isfinite(command.wz_rad_s) ||
+		(BOARD_ZERO_OUTPUT_TEST != 0);
+	if (inhibit_hold || command.zero_drive || command.mode == BOARD_CHASSIS_MODE_ZERO_FORCE)
 	{
-		stop_chassis();
+		stop_chassis(inhibit_hold);
 		return;
 	}
 
@@ -468,18 +473,18 @@ void CONTROL::CHASSIS::UpdateFromBoard(const BoardControlOutput& command)
 		Motor* steer = ctrl.chassis_motor[STEER_LF + i];
 		if (drive == nullptr || steer == nullptr)
 		{
-			stop_chassis();
+			stop_chassis(true);
 			return;
 		}
 		if (!drive->IsFeedbackFresh(current_tick, timeout_ticks) ||
 			!steer->IsFeedbackFresh(current_tick, timeout_ticks))
 		{
-			stop_chassis();
+			stop_chassis(true);
 			return;
 		}
 		if (drive->temperature > 70 || steer->temperature > 70)
 		{
-			stop_chassis();
+			stop_chassis(true);
 			return;
 		}
 		steer_encoder_counts[i] = steer->angle[now];
@@ -488,7 +493,7 @@ void CONTROL::CHASSIS::UpdateFromBoard(const BoardControlOutput& command)
 	SWERVE_KINEMATICS::MODULE_COMMAND commands[SWERVE_KINEMATICS::MODULE_COUNT]{};
 	if (!chassis_kinematics.CalculateTargets(velocity, steer_encoder_counts, commands))
 	{
-		stop_chassis();
+		stop_chassis(true);
 		return;
 	}
 
@@ -496,15 +501,21 @@ void CONTROL::CHASSIS::UpdateFromBoard(const BoardControlOutput& command)
 	speedy = velocity.vy;
 	speedz = velocity.wz;
 
-	// 零指令：保持当前舵向，只把驱动目标清零，避免停车时舵轮来回找角。
+	// 零指令：保持当前舵向，只把驱动目标清零（POS_VEL 模式下自动刹停并锁轮）。
 	if (velocity.vx == 0.f && velocity.vy == 0.f && velocity.wz == 0.f)
 	{
+		for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
+		{
+			ctrl.chassis_motor[DRIVE_LF + i]->setspeed = 0;
+			ctrl.chassis_motor[DRIVE_LF + i]->SetDriveHoldInhibit(false);
+		}
 		return;
 	}
 
 	for (unsigned int i = 0; i < SWERVE_KINEMATICS::MODULE_COUNT; ++i)
 	{
 		ctrl.chassis_motor[DRIVE_LF + i]->setspeed = static_cast<int32_t>(commands[i].drive_rpm);
+		ctrl.chassis_motor[DRIVE_LF + i]->SetDriveHoldInhibit(false);
 		ctrl.chassis_motor[STEER_LF + i]->setangle = commands[i].steer_count;
 	}
 }
