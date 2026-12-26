@@ -129,4 +129,98 @@ static inline void RemoteUpdate(RemoteState *s, const VT03_Ctrl_t *p, bool onlin
     s->fn2 = b;
     s->long2 = held2;
 }
+
+/* Trigger-gated forward feed: manual fires on friction+trigger;
+ * auto-aim with vision autofire enabled requires MiniPC fire permission (mode==2). */
+static inline bool RemoteShouldFeedForward(bool friction, bool trigger,
+                                           bool auto_aim, bool vision_autofire_en,
+                                           bool vision_fire_allowed)
+{
+    if (!friction || !trigger) return false;
+    if (auto_aim && vision_autofire_en) return vision_fire_allowed;
+    return true;
+}
+
+#define VT03_TRIGGER_BURST_HOLD_MS 200U /* 扳机长按切入连发阈值 (ms) */
+
+typedef struct {
+    bool prev_trigger;
+    bool manual_armed;
+    bool vision_armed;
+    uint32_t press_ms;
+    uint32_t single_seq;
+} RemoteFireTrigger;
+
+typedef struct {
+    bool burst_forward;
+    bool single_fired;
+    uint32_t single_seq;
+} RemoteFireCmd;
+
+static inline void RemoteFireReset(RemoteFireTrigger *t)
+{
+    t->prev_trigger = false;
+    t->manual_armed = false;
+    t->vision_armed = false;
+    t->press_ms = 0U;
+}
+
+/* Manual: tap trigger (< burst_hold_ms) fires 1 single shot on rising edge;
+ * holding trigger (>= burst_hold_ms) transitions into continuous burst.
+ * Auto-aim (vision_autofire_en): while trigger is held, vision mode 1->2 rising
+ * edge fires 1 single shot; sustained mode==2 (>= burst_hold_ms) transitions to
+ * continuous burst unless vision_single_only is true. */
+static inline RemoteFireCmd RemoteFireStep(RemoteFireTrigger *t,
+                                           bool friction, bool trigger,
+                                           bool auto_aim, bool vision_autofire_en,
+                                           bool vision_fire_allowed,
+                                           bool vision_single_only,
+                                           uint32_t burst_hold_ms, uint32_t now_ms)
+{
+    RemoteFireCmd cmd = {false, false, t->single_seq};
+    if (!friction || !trigger) {
+        t->prev_trigger = false;
+        t->manual_armed = false;
+        t->vision_armed = false;
+        return cmd;
+    }
+
+    const bool rising = !t->prev_trigger;
+    t->prev_trigger = true;
+
+    if (auto_aim && vision_autofire_en) {
+        t->manual_armed = false;
+        if (!vision_fire_allowed) {
+            t->vision_armed = false;
+            return cmd;
+        }
+        if (!t->vision_armed) {
+            t->vision_armed = true;
+            t->press_ms = now_ms;
+            t->single_seq++;
+            cmd.single_fired = true;
+            cmd.single_seq = t->single_seq;
+            return cmd;
+        }
+        if (!vision_single_only && (uint32_t)(now_ms - t->press_ms) >= burst_hold_ms) {
+            cmd.burst_forward = true;
+        }
+        return cmd;
+    }
+
+    t->vision_armed = false;
+    if (rising || !t->manual_armed) {
+        t->manual_armed = true;
+        t->press_ms = now_ms;
+        t->single_seq++;
+        cmd.single_fired = true;
+        cmd.single_seq = t->single_seq;
+        return cmd;
+    }
+
+    if ((uint32_t)(now_ms - t->press_ms) >= burst_hold_ms) {
+        cmd.burst_forward = true;
+    }
+    return cmd;
+}
 #endif

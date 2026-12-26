@@ -591,6 +591,59 @@ void TestFollowModeUsesDtForIntegralAndResetsOnModeSwitch()
     Near(f.core.Output().wz_rad_s, 2.0f * error * 0.001f, 0.0002f);
 }
 
+void TestFollowModeFeedforwardDeadbandClampAndImuGate()
+{
+    ArmedFixture f;
+    f.core.follow.kp = 4.0f;
+    f.core.follow.ki = 0.0f;
+    f.core.follow.kd = 0.0f;
+    f.core.follow.kff = 0.7f;
+    f.core.follow.ff_deadband_rad_s = 0.05f;
+    f.core.follow.ff_max_rad_s = 2.0f;
+    f.core.follow.deadband_rad = 0.02617994f;
+    f.core.follow.max_output_rad_s = 3.5f;
+
+    const uint8_t valid_flags = BOARD_GIMBAL_FLAG_YAW_VALID | BOARD_GIMBAL_FLAG_IMU_VALID;
+    /* 1. 角度和角速度均在死区内：前馈与总输出必须精确为 0 */
+    SendMotionRaw(f.core, 2000U, 145U, MotionFlags(BOARD_CHASSIS_MODE_FOLLOW, true));
+    SendGimbalRaw(f.core, 2001U, 145U, 50 /* 0.5 deg */, valid_flags, 0, 50 /* 0.05 rad/s 死区边界 */);
+    f.core.Update(2001U);
+    Near(f.core.FollowFeedforward(), 0.0f, 0.0001f);
+    Near(f.core.Output().wz_rad_s, 0.0f, 0.0001f);
+
+    /* 2. 角度在死区内，但云台已开始左转 2.05 rad/s：前馈立即输出 0.7*(2.05-0.05)=1.40 rad/s */
+    SendMotionRaw(f.core, 2005U, 146U, MotionFlags(BOARD_CHASSIS_MODE_FOLLOW, true));
+    SendGimbalRaw(f.core, 2006U, 146U, 0, valid_flags, 0, 2050);
+    f.core.Update(2006U);
+    Near(f.core.FollowFeedforward(), 1.40f, 0.001f);
+    Near(f.core.Output().wz_rad_s, 1.40f, 0.001f);
+
+    /* 3. 右转大角速度触发前馈单项限幅 (-2.0 rad/s) */
+    SendMotionRaw(f.core, 2010U, 147U, MotionFlags(BOARD_CHASSIS_MODE_FOLLOW, true));
+    SendGimbalRaw(f.core, 2011U, 147U, 0, valid_flags, 0, -5000);
+    f.core.Update(2011U);
+    Near(f.core.FollowFeedforward(), -2.0f, 0.001f);
+    Near(f.core.Output().wz_rad_s, -2.0f, 0.001f);
+
+    /* 4. 角度误差 + 前馈叠加，受总输出 max_output_rad_s (3.5 rad/s) 限幅 */
+    SendMotionRaw(f.core, 2015U, 148U, MotionFlags(BOARD_CHASSIS_MODE_FOLLOW, true));
+    SendGimbalRaw(f.core, 2016U, 148U, 3000 /* 30 deg -> P=2.094 */, valid_flags, 0, 3500 /* FF=2.0 */);
+    f.core.Update(2016U);
+    Near(f.core.FollowFeedforward(), 2.0f, 0.001f);
+    Near(f.core.Output().wz_rad_s, 3.5f, 0.001f);
+
+    /* 5. IMU_VALID 缺失时必须关闭前馈，仅保留角度 PID */
+    SendMotionRaw(f.core, 2020U, 149U, MotionFlags(BOARD_CHASSIS_MODE_FOLLOW, true));
+    SendGimbalRaw(f.core, 2021U, 149U, 3000, BOARD_GIMBAL_FLAG_YAW_VALID, 0, 2050);
+    f.core.Update(2021U);
+    Near(f.core.FollowFeedforward(), 0.0f, 0.0001f);
+    Near(f.core.Output().wz_rad_s, 2.094395f, 0.005f);
+
+    /* 6. 切出 FOLLOW 模式后前馈状态复位为 0 */
+    SendPaired(f.core, 2025U, 150U, BOARD_CHASSIS_MODE_NO_FOLLOW, 0, 0, 0, 0, valid_flags);
+    Near(f.core.FollowFeedforward(), 0.0f, 0.0001f);
+}
+
 void TestGimbalInvalidBlocksOnlyYawDependentModes()
 {
     ArmedFixture f;
@@ -712,6 +765,11 @@ void TestRawRcRotateStillUsesSpinRateFromH7()
 void TestLinkedDrive()
 {
     ArmedFixture f;
+    f.core.follow.kp = 4.0f;
+    f.core.follow.ki = 0.0f;
+    f.core.follow.kd = 0.0f;
+    f.core.follow.kff = 0.0f;
+    f.core.follow.max_output_rad_s = 5.0f;
     const uint8_t flags = BOARD_GIMBAL_FLAG_LINKED | BOARD_GIMBAL_FLAG_YAW_VALID | BOARD_GIMBAL_FLAG_IMU_VALID;
     SendRawRc(f.core, 2000U, 660, 0, 0, -660);
     SendPaired(f.core, 2000U, 180U, BOARD_CHASSIS_MODE_FOLLOW, 500, 0, 0, 3000, flags);
@@ -784,6 +842,7 @@ int main()
         {"linear_velocity_magnitude_clamp", TestLinearVelocityClampedByMagnitudeNotPerAxis},
         {"follow_mode_p_sign_clamp_deadband", TestFollowModeIsPureProportionalWithClampAndSign},
         {"follow_mode_integral_dt_and_reset", TestFollowModeUsesDtForIntegralAndResetsOnModeSwitch},
+        {"follow_mode_feedforward_deadband_clamp_imu_gate", TestFollowModeFeedforwardDeadbandClampAndImuGate},
         {"gimbal_invalid_blocks_yaw_dependent_only", TestGimbalInvalidBlocksOnlyYawDependentModes},
         {"raw_rc_frame_verbatim_validation_and_freshness", TestRawRcFrameIsStoredVerbatimAndValidated},
         {"raw_rc_drives_f405_chassis_mapping", TestChassisControlIsComputedOnF405FromRawChannels},

@@ -59,6 +59,7 @@ typedef struct
     float shoot_rate; // 连发射频，单位发/秒
     float loader_jog_velocity_rad_s;
     uint32_t loader_jog_tick_ms;
+    uint32_t loader_single_shot_seq; /* 每次点按扳机递增 1，驱动 DM4310 定角单发一格 (1/12 圈) */
     uint8_t friction_test_ramp_allowed;
     uint32_t friction_test_tick_ms;
     uint8_t loader_dm_active; /* 与三颗云台 DM4310 同源：gimbal_mode != GIMBAL_ZERO_FORCE */
@@ -107,5 +108,11 @@ extern volatile float g_friction_kv_ff;
 extern volatile float g_friction_kc_ff;
 extern volatile float g_friction_ka_ff;
 extern volatile float g_friction_ff_cmd;
+extern volatile float g_loader_single_step_rad;
+extern volatile float g_loader_single_kp;
+extern volatile float g_loader_single_vel_rad_s;
+extern volatile float g_loader_burst_vel_rad_s;
+extern volatile uint8_t g_loader_single_active;
+extern volatile float g_loader_single_remaining_rad;
 
 #endif // SHOOT_H

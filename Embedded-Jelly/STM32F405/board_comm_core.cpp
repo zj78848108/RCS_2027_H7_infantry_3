@@ -7,6 +7,7 @@ namespace
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kCdegToRad = 0.01f * kPi / 180.0f;
+constexpr float kMradToRad = 0.001f;
 
 uint32_t ElapsedMs(uint32_t now_ms, uint32_t since_ms)
 {
@@ -294,9 +295,10 @@ void BoardCommCore::ResetFollow()
     follow_integral_ = 0.0f;
     follow_prev_error_ = 0.0f;
     follow_derivative_ = 0.0f;
+    follow_ff_ = 0.0f;
 }
 
-float BoardCommCore::UpdateFollow(float error_rad, uint32_t now_ms)
+float BoardCommCore::UpdateFollow(float error_rad, float ff_vel_rad_s, uint32_t now_ms)
 {
     if (!follow_active_)
     {
@@ -305,43 +307,64 @@ float BoardCommCore::UpdateFollow(float error_rad, uint32_t now_ms)
         follow_prev_error_ = error_rad;
         follow_integral_ = 0.0f;
         follow_derivative_ = 0.0f;
+        follow_ff_ = 0.0f;
     }
 
+    float ff_out = 0.0f;
+    if (std::isfinite(ff_vel_rad_s) && std::isfinite(follow.kff) && (follow.kff != 0.0f))
+    {
+        const float ff_deadband = std::isfinite(follow.ff_deadband_rad_s)
+            ? std::fabs(follow.ff_deadband_rad_s) : 0.0f;
+        const float abs_vel = std::fabs(ff_vel_rad_s);
+        if (abs_vel > ff_deadband)
+        {
+            const float eff_vel = (ff_vel_rad_s > 0.0f)
+                ? (abs_vel - ff_deadband) : -(abs_vel - ff_deadband);
+            const float ff_limit = std::isfinite(follow.ff_max_rad_s)
+                ? std::fabs(follow.ff_max_rad_s) : 0.0f;
+            ff_out = ClampFloat(follow.kff * eff_vel, ff_limit);
+        }
+    }
+    follow_ff_ = ff_out;
+
     const float deadband = std::fabs(follow.deadband_rad);
+    float pid_out = 0.0f;
     if (std::fabs(error_rad) <= deadband)
     {
         follow_integral_ = 0.0f;
         follow_derivative_ = 0.0f;
         follow_prev_error_ = error_rad;
         follow_last_ms_ = now_ms;
-        return 0.0f;
     }
-
-    const uint32_t elapsed_ms = ElapsedMs(now_ms, follow_last_ms_);
-    if (elapsed_ms > 0U)
+    else
     {
-        const float dt_s = static_cast<float>(elapsed_ms > 50U ? 50U : elapsed_ms) * 0.001f;
-        follow_integral_ += follow.ki * error_rad * dt_s;
-        const float integral_limit = std::fabs(follow.integral_limit_rad_s);
-        follow_integral_ = ClampFloat(follow_integral_, integral_limit);
+        const uint32_t elapsed_ms = ElapsedMs(now_ms, follow_last_ms_);
+        if (elapsed_ms > 0U)
+        {
+            const float dt_s = static_cast<float>(elapsed_ms > 50U ? 50U : elapsed_ms) * 0.001f;
+            follow_integral_ += follow.ki * error_rad * dt_s;
+            const float integral_limit = std::fabs(follow.integral_limit_rad_s);
+            follow_integral_ = ClampFloat(follow_integral_, integral_limit);
 
-        const float raw_derivative = (error_rad - follow_prev_error_) / dt_s;
-        float alpha = follow.derivative_alpha;
-        if (alpha < 0.0f)
-        {
-            alpha = 0.0f;
+            const float raw_derivative = (error_rad - follow_prev_error_) / dt_s;
+            float alpha = follow.derivative_alpha;
+            if (alpha < 0.0f)
+            {
+                alpha = 0.0f;
+            }
+            else if (alpha > 1.0f)
+            {
+                alpha = 1.0f;
+            }
+            follow_derivative_ = alpha * raw_derivative + (1.0f - alpha) * follow_derivative_;
+            follow_prev_error_ = error_rad;
+            follow_last_ms_ = now_ms;
         }
-        else if (alpha > 1.0f)
-        {
-            alpha = 1.0f;
-        }
-        follow_derivative_ = alpha * raw_derivative + (1.0f - alpha) * follow_derivative_;
-        follow_prev_error_ = error_rad;
-        follow_last_ms_ = now_ms;
+
+        pid_out = follow.kp * error_rad + follow_integral_ + follow.kd * follow_derivative_;
     }
 
-    const float output = follow.kp * error_rad + follow_integral_ + follow.kd * follow_derivative_;
-    return ClampFloat(output, std::fabs(follow.max_output_rad_s));
+    return ClampFloat(pid_out + ff_out, std::fabs(follow.max_output_rad_s));
 }
 
 void BoardCommCore::Update(uint32_t now_ms)
@@ -522,7 +545,10 @@ void BoardCommCore::Update(uint32_t now_ms)
         if (effective_mode == BOARD_CHASSIS_MODE_FOLLOW)
         {
             const float error = WrapPi(theta);
-            wz = UpdateFollow(error, now_ms);
+            const float yaw_imu_rad_s = ((last_gimbal_.gimbal_flags & BOARD_GIMBAL_FLAG_IMU_VALID) != 0U)
+                ? (static_cast<float>(last_gimbal_.yaw_imu_mrad_s) * kMradToRad)
+                : 0.0f;
+            wz = UpdateFollow(error, yaw_imu_rad_s, now_ms);
         }
         else
         {

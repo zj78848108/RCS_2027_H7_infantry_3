@@ -38,6 +38,11 @@
 /* Original mouse/keyboard branch stays disabled. UART5 has no control authority. */
 #define CONTROL_REMOTE_ONLY 1U
 volatile uint8_t g_vt03_autoaim_toggle_mode = 1U; /* 0 hold, 1 toggle */
+volatile uint8_t g_vision_autofire_enable = 1U;   /* 1: 自瞄+按住扳机时由上位机 mode==2 控火(短脉冲单发/持续连发); 0: 退回手动扳机 */
+volatile uint8_t g_vision_single_only = 0U;       /* 1: 自瞄仅响应 mode 1->2 上升沿纯单发(不自动转连发); 0: 持续 mode==2 超阈值转连发 */
+volatile uint32_t g_vt03_trigger_burst_hold_ms = VT03_TRIGGER_BURST_HOLD_MS; /* 点按单发 / 长按(或持续 mode==2)连发切换阈值 (ms) */
+volatile uint8_t g_autoaim_lock_chassis = 1U;     /* 1: 自瞄时底盘完全锁死 (NO_FOLLOW + 零速，屏蔽平移与小陀螺); 0: 恢复跟随/平移/小陀螺 */
+volatile uint8_t g_follow_lock_chassis = 1U;      /* 1: S 档 FOLLOW 模式下底盘原地锁死 (NO_FOLLOW + 零速，保留拨轮小陀螺); 0: 恢复正常跟随与平移 */
 volatile uint8_t g_vt03_friction_enabled, g_vt03_autoaim_enabled;
 volatile uint8_t g_vt03_trigger_pressed, g_vt03_spin_enabled;
 static RemoteState s_remote;
@@ -76,6 +81,7 @@ volatile DR16_Ctrl_State_e g_dr16_ctrl_state = DR16_CTRL_OFFLINE;
 volatile float g_dr16_yaw_boot_enc_rad = 0.0f;  /* 上电首帧 Yaw 编码器角（台架折叠归中基准，与 s_dr16_yaw_boot_enc_rad 同步） */
 volatile uint8_t g_dr16_auto_aim_active = 0U;    /* FN2 自瞄 */
 volatile uint8_t g_dr16_vision_tracking = 0U;    /* 1: 视觉在线且有效锁定目标 */
+volatile uint8_t g_dr16_vision_fire_cmd = 0U;    /* 1: 视觉有效锁定且上位机 mode==2 请求开火 */
 
 volatile float g_mouse_yaw_vel_ff_gain = 0.7f;
 volatile float g_mouse_pitch_vel_ff_gain = 0.6f;
@@ -176,6 +182,10 @@ typedef struct
 {
     float hold_yaw_rad;
     float hold_pitch_rad;
+    float yaw_vel_rad_s;
+    float yaw_acc_rad_s2;
+    float pitch_vel_rad_s;
+    float pitch_acc_rad_s2;
     float candidate_yaw_rad;
     float candidate_pitch_rad;
     uint8_t candidate_frames;
@@ -183,6 +193,7 @@ typedef struct
     bool have_candidate;
     bool waiting_reacquire;
     bool tracking_valid;
+    bool fire_valid;
 } VisionAimTracker_s;
 
 static VisionAimTracker_s vision_aim_tracker = {0};
@@ -220,6 +231,11 @@ static void VisionAimTracker_EnterHoldCurrent(void)
     vision_aim_tracker.candidate_frames = 0;
     vision_aim_tracker.waiting_reacquire = true;
     vision_aim_tracker.tracking_valid = false;
+    vision_aim_tracker.fire_valid = false;
+    vision_aim_tracker.yaw_vel_rad_s = 0.0f;
+    vision_aim_tracker.yaw_acc_rad_s2 = 0.0f;
+    vision_aim_tracker.pitch_vel_rad_s = 0.0f;
+    vision_aim_tracker.pitch_acc_rad_s2 = 0.0f;
 }
 
 static void VisionAimTracker_Reset(void)
@@ -230,12 +246,19 @@ static void VisionAimTracker_Reset(void)
 static void VisionAimTracker_Update(void)
 {
     attitude_t *imu = INS_GetOutput();
-    float raw_yaw_rad = vision_rx_data.yaw;
-    float raw_pitch_rad = vision_rx_data.pitch;
-    bool data_finite = isfinite(raw_yaw_rad) && isfinite(raw_pitch_rad);
-    bool vision_online = MiniPC_IsOnline(VISION_RX_TIMEOUT_MS);
+    VisionToGimbal_t rx_snapshot;
+    const uint32_t irq = __get_PRIMASK();
+    __disable_irq();
+    rx_snapshot = vision_rx_data;
+    const bool vision_online = MiniPC_IsOnline(VISION_RX_TIMEOUT_MS);
+    __set_PRIMASK(irq);
 
-    if (!vision_online || !data_finite || (vision_rx_data.mode == 0U))
+    float raw_yaw_rad = rx_snapshot.yaw;
+    float raw_pitch_rad = rx_snapshot.pitch;
+    bool data_finite = isfinite(raw_yaw_rad) && isfinite(raw_pitch_rad);
+    bool mode_valid = (rx_snapshot.mode == 1U) || (rx_snapshot.mode == 2U);
+
+    if (!vision_online || !data_finite || !mode_valid)
     {
         if (vision_aim_tracker.have_hold_target)
         {
@@ -244,6 +267,11 @@ static void VisionAimTracker_Update(void)
         vision_aim_tracker.have_candidate = false;
         vision_aim_tracker.candidate_frames = 0;
         vision_aim_tracker.tracking_valid = false;
+        vision_aim_tracker.fire_valid = false;
+        vision_aim_tracker.yaw_vel_rad_s = 0.0f;
+        vision_aim_tracker.yaw_acc_rad_s2 = 0.0f;
+        vision_aim_tracker.pitch_vel_rad_s = 0.0f;
+        vision_aim_tracker.pitch_acc_rad_s2 = 0.0f;
         return;
     }
 
@@ -265,6 +293,11 @@ static void VisionAimTracker_Update(void)
         vision_aim_tracker.have_candidate = false;
         vision_aim_tracker.candidate_frames = 0;
         vision_aim_tracker.tracking_valid = false;
+        vision_aim_tracker.fire_valid = false;
+        vision_aim_tracker.yaw_vel_rad_s = 0.0f;
+        vision_aim_tracker.yaw_acc_rad_s2 = 0.0f;
+        vision_aim_tracker.pitch_vel_rad_s = 0.0f;
+        vision_aim_tracker.pitch_acc_rad_s2 = 0.0f;
         return;
     }
 
@@ -286,10 +319,20 @@ static void VisionAimTracker_Update(void)
             vision_aim_tracker.have_hold_target = true;
             vision_aim_tracker.waiting_reacquire = false;
             vision_aim_tracker.tracking_valid = true;
+            vision_aim_tracker.fire_valid = (rx_snapshot.mode == 2U);
+            vision_aim_tracker.yaw_vel_rad_s = isfinite(rx_snapshot.yaw_vel) ? rx_snapshot.yaw_vel : 0.0f;
+            vision_aim_tracker.yaw_acc_rad_s2 = isfinite(rx_snapshot.yaw_acc) ? rx_snapshot.yaw_acc : 0.0f;
+            vision_aim_tracker.pitch_vel_rad_s = isfinite(rx_snapshot.pitch_vel) ? rx_snapshot.pitch_vel : 0.0f;
+            vision_aim_tracker.pitch_acc_rad_s2 = isfinite(rx_snapshot.pitch_acc) ? rx_snapshot.pitch_acc : 0.0f;
         }
         else
         {
             vision_aim_tracker.tracking_valid = false;
+            vision_aim_tracker.fire_valid = false;
+            vision_aim_tracker.yaw_vel_rad_s = 0.0f;
+            vision_aim_tracker.yaw_acc_rad_s2 = 0.0f;
+            vision_aim_tracker.pitch_vel_rad_s = 0.0f;
+            vision_aim_tracker.pitch_acc_rad_s2 = 0.0f;
         }
         return;
     }
@@ -298,11 +341,17 @@ static void VisionAimTracker_Update(void)
     vision_aim_tracker.hold_pitch_rad = clamped_pitch_rad;
     vision_aim_tracker.have_hold_target = true;
     vision_aim_tracker.tracking_valid = true;
+    vision_aim_tracker.fire_valid = (rx_snapshot.mode == 2U);
+    vision_aim_tracker.yaw_vel_rad_s = isfinite(rx_snapshot.yaw_vel) ? rx_snapshot.yaw_vel : 0.0f;
+    vision_aim_tracker.yaw_acc_rad_s2 = isfinite(rx_snapshot.yaw_acc) ? rx_snapshot.yaw_acc : 0.0f;
+    vision_aim_tracker.pitch_vel_rad_s = isfinite(rx_snapshot.pitch_vel) ? rx_snapshot.pitch_vel : 0.0f;
+    vision_aim_tracker.pitch_acc_rad_s2 = isfinite(rx_snapshot.pitch_acc) ? rx_snapshot.pitch_acc : 0.0f;
 }
 
 #if CONTROL_REMOTE_ONLY
 #include "fold_yaw.h"
 static FoldYaw s_fold_yaw;
+static RemoteFireTrigger s_fire_trigger;
 
 static float s_dr16_prev_yaw_vel_rad_s = 0.0f;
 static float s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
@@ -324,14 +373,43 @@ static int16_t DR16_ApplyDeadband(int16_t raw)
     return raw;
 }
 
-static void VT03_SetLoaderJogCommand(bool stopped)
+static void VT03_SetLoaderJogCommand(bool stopped, bool vision_fire_allowed, uint32_t now_ms)
 {
+    uint32_t burst_hold_ms = g_vt03_trigger_burst_hold_ms;
+    if (burst_hold_ms < 50U) burst_hold_ms = 50U;
+    else if (burst_hold_ms > 2000U) burst_hold_ms = 2000U;
+
+    const RemoteFireCmd fire_cmd = RemoteFireStep(&s_fire_trigger,
+                                                  s_remote.friction, s_remote.trigger,
+                                                  s_remote.aim, g_vision_autofire_enable != 0U,
+                                                  vision_fire_allowed,
+                                                  g_vision_single_only != 0U,
+                                                  burst_hold_ms, now_ms);
+
     shoot_cmd_send.load_mode = LOAD_MANUAL_JOG;
-    shoot_cmd_send.loader_jog_tick_ms = HAL_GetTick();
-    if (s_remote.friction && s_remote.trigger)
-        shoot_cmd_send.loader_jog_velocity_rad_s = LOADER_JOG_MIN_VELOCITY_RAD_S;
+    shoot_cmd_send.loader_jog_tick_ms = now_ms;
+    shoot_cmd_send.loader_single_shot_seq = fire_cmd.single_seq;
+
+    if (fire_cmd.burst_forward)
+    {
+        float burst_vel = fabsf(g_loader_burst_vel_rad_s);
+        if (!isfinite(burst_vel) || burst_vel < 1.0f) burst_vel = 1.0f;
+        else if (burst_vel > -LOADER_JOG_MIN_VELOCITY_RAD_S) burst_vel = -LOADER_JOG_MIN_VELOCITY_RAD_S;
+        shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
+        shoot_cmd_send.loader_jog_velocity_rad_s = -burst_vel;
+        g_ui_fire_mode_selected = LOAD_BURSTFIRE;
+    }
+    else if (fire_cmd.single_fired || (g_loader_single_active != 0U))
+    {
+        shoot_cmd_send.load_mode = LOAD_1_BULLET;
+        shoot_cmd_send.loader_jog_velocity_rad_s = 0.0f;
+        g_ui_fire_mode_selected = LOAD_1_BULLET;
+    }
     else if (s_remote.reverse && stopped)
+    {
+        shoot_cmd_send.load_mode = LOAD_REVERSE;
         shoot_cmd_send.loader_jog_velocity_rad_s = LOADER_JOG_MAX_VELOCITY_RAD_S;
+    }
 }
 
 static void DR16_UpdateStatusLED(DR16_Ctrl_State_e state, uint8_t vision_tracking)
@@ -396,10 +474,12 @@ static void DR16_SetZeroForceOutputs(uint8_t rc_estop, DR16_Ctrl_State_e state)
     s_dr16_prev_yaw_vel_rad_s = 0.0f;
     s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
     s_fold_yaw = (FoldYaw){0};
+    RemoteFireReset(&s_fire_trigger);
     s_dr16_yaw_lock_captured = 0U;
     g_dr16_ctrl_state = state;
     g_dr16_auto_aim_active = 0U;
     g_dr16_vision_tracking = 0U;
+    g_dr16_vision_fire_cmd = 0U;
     VisionAimTracker_Reset();
     s_dr16_last_state = state;
     last_gimbal_mode = GIMBAL_ZERO_FORCE;
@@ -455,6 +535,7 @@ static void VT03_ControlSet(void)
     shoot_cmd_send.load_mode = LOAD_STOP;
     shoot_cmd_send.shoot_rate = 0;
     shoot_cmd_send.loader_jog_velocity_rad_s = 0.0f;
+    shoot_cmd_send.loader_single_shot_seq = s_fire_trigger.single_seq;
     shoot_cmd_send.friction_test_ramp_allowed = 0U;
     shoot_cmd_send.friction_test_tick_ms = HAL_GetTick();
     g_dr16_fold_block_mask = 0U;
@@ -474,6 +555,7 @@ static void VT03_ControlSet(void)
     const bool clearance = big_pos_ok && big_pitch_pos >= GIMBAL_PITCH_BIG_YAW_UNLOCK_RAD;
     if (s_remote.mode == RC_HOLD || (s_remote.mode != RC_FOLD && !clearance))
     {
+        RemoteFireReset(&s_fire_trigger);
         shoot_cmd_send.friction_test_ramp_allowed = 1U;
 
         if (s_dr16_last_state != DR16_CTRL_SAFE_HOLD ||
@@ -516,6 +598,7 @@ static void VT03_ControlSet(void)
         g_dr16_ctrl_state = DR16_CTRL_SAFE_HOLD;
         g_dr16_auto_aim_active = 0U;
         g_dr16_vision_tracking = 0U;
+        g_dr16_vision_fire_cmd = 0U;
         s_dr16_last_state = DR16_CTRL_SAFE_HOLD;
         last_gimbal_mode = gimbal_cmd_send.gimbal_mode;
         DR16_UpdateStatusLED(DR16_CTRL_SAFE_HOLD, 0U);
@@ -533,11 +616,6 @@ static void VT03_ControlSet(void)
 
     const bool is_auto_aim = s_remote.aim;
     const bool is_fold_drive = s_remote.mode == RC_FOLD;
-    if (s_remote.mode == RC_RUN && friction_test_unfolded)
-    {
-        if (s_remote.friction) shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
-        VT03_SetLoaderJogCommand(friction_stopped);
-    }
 
     if (is_auto_aim)
     {
@@ -560,6 +638,7 @@ static void VT03_ControlSet(void)
             s_dr16_prev_yaw_vel_rad_s = 0.0f;
             s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
             g_dr16_vision_tracking = 0U;
+            g_dr16_vision_fire_cmd = 0U;
         }
         else
         {
@@ -577,10 +656,10 @@ static void VT03_ControlSet(void)
 
             if (vision_aim_tracker.tracking_valid)
             {
-                gimbal_cmd_send.yaw_vel = isfinite(vision_rx_data.yaw_vel) ? vision_rx_data.yaw_vel : 0.0f;
-                gimbal_cmd_send.yaw_acc = isfinite(vision_rx_data.yaw_acc) ? vision_rx_data.yaw_acc : 0.0f;
-                gimbal_cmd_send.pitch_vel = isfinite(vision_rx_data.pitch_vel) ? vision_rx_data.pitch_vel : 0.0f;
-                gimbal_cmd_send.pitch_acc = isfinite(vision_rx_data.pitch_acc) ? vision_rx_data.pitch_acc : 0.0f;
+                gimbal_cmd_send.yaw_vel = vision_aim_tracker.yaw_vel_rad_s;
+                gimbal_cmd_send.yaw_acc = vision_aim_tracker.yaw_acc_rad_s2;
+                gimbal_cmd_send.pitch_vel = vision_aim_tracker.pitch_vel_rad_s;
+                gimbal_cmd_send.pitch_acc = vision_aim_tracker.pitch_acc_rad_s2;
             }
             else
             {
@@ -590,6 +669,7 @@ static void VT03_ControlSet(void)
                 gimbal_cmd_send.pitch_acc = 0.0f;
             }
             g_dr16_vision_tracking = vision_aim_tracker.tracking_valid ? 1U : 0U;
+            g_dr16_vision_fire_cmd = (vision_aim_tracker.tracking_valid && vision_aim_tracker.fire_valid) ? 1U : 0U;
         }
 
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
@@ -640,6 +720,7 @@ static void VT03_ControlSet(void)
         g_dr16_ctrl_state = DR16_CTRL_MANUAL_FOLD;
         g_dr16_auto_aim_active = 0U;
         g_dr16_vision_tracking = 0U;
+        g_dr16_vision_fire_cmd = 0U;
         s_dr16_last_state = DR16_CTRL_MANUAL_FOLD;
         last_gimbal_mode = fold_yaw_mode;
         DR16_UpdateStatusLED(DR16_CTRL_MANUAL_FOLD, 0U);
@@ -713,9 +794,22 @@ static void VT03_ControlSet(void)
         g_dr16_ctrl_state = DR16_CTRL_MANUAL_DEPLOY;
         g_dr16_auto_aim_active = 0U;
         g_dr16_vision_tracking = 0U;
+        g_dr16_vision_fire_cmd = 0U;
         s_dr16_last_state = DR16_CTRL_MANUAL_DEPLOY;
         last_gimbal_mode = GIMBAL_GYRO_MODE;
         DR16_UpdateStatusLED(DR16_CTRL_MANUAL_DEPLOY, 0U);
+    }
+
+    /* 放到本周期 VisionAimTracker_Update() 之后，确保自瞄自动开火使用当前帧视觉指令 */
+    if (s_remote.mode == RC_RUN && friction_test_unfolded)
+    {
+        if (s_remote.friction) shoot_cmd_send.friction_mode = FRICTION_DR16_TEST;
+        const bool vision_fire_allowed = is_auto_aim && (g_dr16_vision_fire_cmd != 0U);
+        VT03_SetLoaderJogCommand(friction_stopped, vision_fire_allowed, now_ms);
+    }
+    else
+    {
+        RemoteFireReset(&s_fire_trigger);
     }
 }
 #else
@@ -1220,7 +1314,11 @@ static void BoardComm_UpdateDriveCommand(void)
     const bool yaw_unfolded = big_pos_ok &&
         (pitch_big_dm_motor->Data.Position >= GIMBAL_PITCH_BIG_YAW_UNLOCK_RAD);
 
+    const bool auto_aim = s_remote.aim;
+    const bool auto_aim_chassis_lock = (state == DR16_CTRL_AUTO_AIM) && auto_aim &&
+        (g_autoaim_lock_chassis != 0U);
     const bool spin_mode_eligible = s_remote.mode == RC_RUN && !s_remote.block_wheel &&
+        !auto_aim_chassis_lock &&
         rc_online && !rc_estop && gimbal_enabled && imu_valid && yaw_valid && yaw_unfolded;
     g_vt03_spin_enabled = ChassisCommand_UpdateSpinLatch(g_vt03_spin_enabled,
         s_input.rc.wheel, spin_mode_eligible);
@@ -1230,9 +1328,11 @@ static void BoardComm_UpdateDriveCommand(void)
 
     const bool body_debug = (vehicle_mode == VEHICLE_MODE_GIMBAL_MANUAL_FOLD);
     const bool no_follow = (vehicle_mode == VEHICLE_MODE_CHASSIS_DRIVE);
+    const bool follow_chassis_lock = (g_follow_lock_chassis != 0U) &&
+        ((vehicle_mode == VEHICLE_MODE_GIMBAL_MANUAL_DEPLOY) ||
+         (vehicle_mode == VEHICLE_MODE_GIMBAL_FRICTION_DEPLOY));
     const bool linked = (g_vehicle_control_owner == VEHICLE_OWNER_LINKED);
     const bool gimbal_ready = (linked || body_debug) && rc_online && gimbal_enabled;
-    const bool auto_aim = s_remote.aim;
     const bool folded = big_pos_ok && g_dr16_fold_block_mask == 0U &&
         pitch_big_dm_motor->Data.Position <= GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD &&
         fabsf(pitch_big_dm_motor->Data.Velocity) <= 0.20f;
@@ -1271,6 +1371,7 @@ static void BoardComm_UpdateDriveCommand(void)
     in.linked = linked ? 1U : 0U;
     in.body_debug = body_debug ? 1U : 0U;
     in.no_follow = no_follow ? 1U : 0U;
+    in.chassis_lock = (auto_aim_chassis_lock || follow_chassis_lock) ? 1U : 0U;
     in.gimbal_ready = gimbal_ready ? 1U : 0U;
     in.auto_aim = auto_aim ? 1U : 0U;
     in.yaw_valid = yaw_valid ? 1U : 0U;

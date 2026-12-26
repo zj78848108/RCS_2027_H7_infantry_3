@@ -217,6 +217,12 @@ static float SteerCount(unsigned int module, float relative)
     return std::fmod(zero[module] - relative + 8192.f, 8192.f);
 }
 
+static int DriveSign(unsigned int module)
+{
+    constexpr int signs[] = {-1, 1, -1, -1};
+    return signs[module];
+}
+
 struct Fixture {
     // 全局基准对象从不记录反馈；每例复制，保证接收标志不在测试间泄漏。
     Motor motors[CAN1_MOTOR_NUM] = {
@@ -265,7 +271,7 @@ void TestForwardWithoutYaw()
     ctrl.chassis.speedx = 1000.f;
     ctrl.chassis.Update();
     for (unsigned int i = 0; i < 4; ++i) {
-        CHECK(fixture.motors[i].setspeed == -1494);
+        CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
         Near(fixture.motors[4 + i].setangle, SteerCount(i, 0.f));
     }
 }
@@ -281,7 +287,7 @@ void TestLateralUsesSteerFeedback()
         fixture.motors[4 + i].angle[now] = SteerCount(i, 2048.f);
     }
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 }
 
 void TestRotationAndFractionalAngularVelocity()
@@ -295,7 +301,7 @@ void TestRotationAndFractionalAngularVelocity()
         const int signs[] = {-1, 1, 1, -1};
         const float encoders[] = {7168.f, 1024.f, 7168.f, 1024.f};
         for (unsigned int i = 0; i < 4; ++i) {
-            CHECK(fixture.motors[i].setspeed == -signs[i] * magnitudes[sample]);
+            CHECK(fixture.motors[i].setspeed == DriveSign(i) * signs[i] * magnitudes[sample]);
             Near(fixture.motors[4 + i].setangle, SteerCount(i, encoders[i]));
         }
     }
@@ -387,8 +393,8 @@ void TestForwardSpeedLimit()
     ctrl.chassis.speedx = 4000.f;
     ctrl.chassis.Update();
     for (unsigned int i = 0; i < 4; ++i) {
-        CHECK(std::abs(fixture.motors[i].setspeed + 3800) <= 1);
-        CHECK(fixture.motors[i].setspeed >= -3800);
+        CHECK(std::abs(fixture.motors[i].setspeed - DriveSign(i) * 3800) <= 1);
+        CHECK(std::abs(fixture.motors[i].setspeed) <= 3800);
     }
 }
 
@@ -440,7 +446,7 @@ void TestExactlyFiftyMillisecondsIsFresh()
     }
     ctrl.chassis.speedx = 1000.f;
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 }
 
 void TestFeedbackRecoveryDoesNotReuseOldCommand()
@@ -459,7 +465,7 @@ void TestFeedbackRecoveryDoesNotReuseOldCommand()
 
     ctrl.chassis.speedx = 1000.f; // 明确的新指令才能重新驱动。
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 }
 
 void TestChassisFeedbackClockWrap()
@@ -473,7 +479,7 @@ void TestChassisFeedbackClockWrap()
     test_tick = 10; // 无符号时间差为 21 tick。
     ctrl.chassis.speedx = 1000.f;
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 
     test_tick = 41; // 时间差为 52 tick，必须停机。
     RefreshRemoteInput();
@@ -759,8 +765,9 @@ void TestMotionThenStopHoldsTargetsAndCanResume()
     ctrl.chassis.Update();
     for (unsigned int i = 0; i < 4; ++i) {
         Near(fixture.motors[4 + i].setangle, SteerCount(i, 0.f));
-        CHECK(fixture.motors[i].setspeed < 0);
-        CHECK(fixture.motors[i].setspeed > -1494);
+        const int aligned_speed = DriveSign(i) * fixture.motors[i].setspeed;
+        CHECK(aligned_speed > 0);
+        CHECK(aligned_speed < 1494);
     }
 }
 
@@ -1059,11 +1066,11 @@ void TestRemoteAxesReachRealChassisTargets()
         float target_steer[4];
     } cases[] = {
         {{0, 0, 0, 660}, 1000.f, 0.f, 0.f, 0.f,
-         {-1494, -1494, -1494, -1494}, {0.f, 0.f, 0.f, 0.f}},
+         {-1494, 1494, -1494, -1494}, {0.f, 0.f, 0.f, 0.f}},
         {{0, 0, -660, 0}, 0.f, 1000.f, 0.f, 2048.f,
-         {-1494, -1494, -1494, -1494}, {2048.f, 2048.f, 2048.f, 2048.f}},
+         {-1494, 1494, -1494, -1494}, {2048.f, 2048.f, 2048.f, 2048.f}},
         {{330, 0, 0, 0}, 0.f, 0.f, -0.5f, 0.f,
-         {-133, 133, 133, -133}, {7168.f, 1024.f, 7168.f, 1024.f}}
+         {-133, -133, 133, -133}, {7168.f, 1024.f, 7168.f, 1024.f}}
     };
     for (const auto& sample : cases) {
         Fixture fixture;
@@ -1181,7 +1188,7 @@ void TestRemoteModeChangesClearPreviousMotion()
         CHECK(ctrl.mode == sample.mode);
         if (sample.mode != CONTROL::SEPARATE) CheckDrivesStopped(fixture);
         for (unsigned int i = 0; i < 4; ++i) {
-            CHECK(fixture.motors[i].setspeed == (sample.mode == CONTROL::SEPARATE ? -1494 : 0));
+            CHECK(fixture.motors[i].setspeed == (sample.mode == CONTROL::SEPARATE ? DriveSign(i) * 1494 : 0));
             Near(fixture.motors[4 + i].setangle, SteerCount(i, 0.f));
         }
     }
@@ -1265,7 +1272,7 @@ void TestRemoteRecoveryUsesNewCommand()
     RunRemoteControlCycle();
     Near(ctrl.chassis.speedx, -500.f);
     for (unsigned int i = 0; i < 4; ++i) {
-        CHECK(fixture.motors[i].setspeed == 747);
+        CHECK(fixture.motors[i].setspeed == -DriveSign(i) * 747);
         Near(fixture.motors[4 + i].setangle, SteerCount(i, 0.f));
     }
 }
@@ -1591,7 +1598,7 @@ void TestChassisTemperatureSeventyRemainsAllowed()
     for (auto& motor : fixture.motors) motor.temperature = 70;
     ctrl.chassis.speedx = 1000.f;
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 }
 
 void TestChassisCoolingDoesNotReuseClearedVelocity()
@@ -1607,7 +1614,7 @@ void TestChassisCoolingDoesNotReuseClearedVelocity()
     fixture.CheckStopped();
     ctrl.chassis.speedx = 1000.f;
     ctrl.chassis.Update();
-    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == -1494);
+    for (unsigned int i = 0; i < 4; ++i) CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
 }
 
 BoardControlOutput MakeBoardOutput(uint8_t mode, float vx, float vy, float wz)
@@ -1630,7 +1637,7 @@ void TestBoardForwardReachesRealKinematics()
     Near(ctrl.chassis.speedy, 0.f);
     Near(ctrl.chassis.speedz, 0.f);
     for (unsigned int i = 0; i < 4; ++i) {
-        CHECK(fixture.motors[i].setspeed == -1494);
+        CHECK(fixture.motors[i].setspeed == DriveSign(i) * 1494);
         Near(fixture.motors[4 + i].setangle, SteerCount(i, 0.f));
     }
 }

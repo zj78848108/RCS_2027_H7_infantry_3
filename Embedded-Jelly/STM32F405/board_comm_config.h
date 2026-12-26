@@ -34,12 +34,15 @@
 #define BOARD_CHASSIS_MAX_LINEAR_MM_S       (2500.0f)
 #define BOARD_CHASSIS_MAX_ANGULAR_RAD_S     (12.0f)
 
-/* 底盘跟随云台 PID 初始参数（位置式，误差 = 云台相对底盘角，左转为正）。 */
-#define BOARD_FOLLOW_KP                     (3.0f)
-#define BOARD_FOLLOW_KI                     (0.0f)
+/* 底盘跟随云台 PID 与前馈初始参数（位置式，误差 = 云台相对底盘角，左转为正）。 */
+#define BOARD_FOLLOW_KP                     (8.5f)
+#define BOARD_FOLLOW_KI                     (2.0f)
 #define BOARD_FOLLOW_KD                     (0.5f)
+#define BOARD_FOLLOW_KFF                    (0.0f)         /* 云台 IMU Yaw 角速度前馈系数（0 关闭，推荐 0.5~0.9） */
+#define BOARD_FOLLOW_FF_DEADBAND_RAD_S      (0.05f)        /* 前馈角速度死区 rad/s（约 2.9 deg/s，抑制 IMU 零漂噪声） */
+#define BOARD_FOLLOW_FF_MAX_RAD_S           (2.8f)         /* 前馈项最大贡献 rad/s */
 #define BOARD_FOLLOW_MAX_WZ_RAD_S           (3.5f)
-#define BOARD_FOLLOW_DEADBAND_RAD           (0.02617994f) /* 1.5 deg，进入死区输出为 0 */
+#define BOARD_FOLLOW_DEADBAND_RAD           (0.02617994f) /* 1.5 deg，进入死区 PID 输出为 0 */
 #define BOARD_FOLLOW_INTEGRAL_LIMIT         (1.0f)         /* 积分项最大贡献 rad/s */
 #define BOARD_FOLLOW_DERIV_ALPHA            (0.25f)        /* 微分低通系数，Kd=0 时不生效 */
 

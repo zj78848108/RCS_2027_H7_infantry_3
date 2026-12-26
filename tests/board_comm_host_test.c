@@ -9,6 +9,7 @@
 #include "../USER/Application/Task/chassis/board_comm_config.h"
 #include "../USER/Application/Task/Inc/vt03_control.h"
 #include "../USER/Application/Task/Inc/fold_yaw.h"
+#include "../USER/Application/Task/Inc/loader_step.h"
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -344,6 +345,41 @@ static void TestLinkedDrive(void)
     CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
     CHECK(Near(out.vy_mm_s, 500.0f, 0.01f));
     CHECK(out.wz_rad_s == 0.0f);
+
+    /* d. 自瞄锁死底盘：NO_FOLLOW + vx=vy=wz=0，保持使能与 linked=1，屏蔽摇杆和小陀螺。 */
+    in = ValidInputs();
+    in.linked = 0U;
+    in.auto_aim = 1U;
+    in.chassis_lock = 1U;
+    in.spin_request = 1U;
+    in.left_x = 660;
+    in.left_y = 660;
+    in.right_x = 660;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.enable == 1U && out.linked == 1U && out.auto_aim == 1U);
+    CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
+    CHECK(out.vx_mm_s == 0.0f && out.vy_mm_s == 0.0f && out.wz_rad_s == 0.0f);
+    in.rc_estop = 1U;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.estop == 1U && out.enable == 0U && out.mode == BOARD_CHASSIS_MODE_ZERO_FORCE);
+
+    /* e. FOLLOW 模式临时锁死底盘：非自瞄下同样输出 NO_FOLLOW + 零速，切入拨轮小陀螺后恢复 ROTATE。 */
+    in = ValidInputs();
+    in.linked = 1U;
+    in.auto_aim = 0U;
+    in.chassis_lock = 1U;
+    in.left_x = 660;
+    in.left_y = -660;
+    in.right_x = 660;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.enable == 1U && out.linked == 1U && out.auto_aim == 0U);
+    CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
+    CHECK(out.vx_mm_s == 0.0f && out.vy_mm_s == 0.0f && out.wz_rad_s == 0.0f);
+    in.chassis_lock = 0U;
+    in.spin_request = 1U;
+    ChassisCommand_Build(&in, &out);
+    CHECK(out.enable == 1U && out.mode == BOARD_CHASSIS_MODE_ROTATE);
+    CHECK(Near(out.wz_rad_s, BOARD_CHASSIS_SPIN_WZ_RAD_S, 0.001f));
 }
 
 static void TestVT03(void)
@@ -450,6 +486,59 @@ static void TestVT03(void)
     STEP(6300);
     CHECK(r.mode == RC_LOCKED);
 #undef STEP
+
+    /* Trigger-gated vision auto-fire matrix */
+    CHECK(!RemoteShouldFeedForward(false, true, false, true, true));
+    CHECK(!RemoteShouldFeedForward(true, false, false, true, true));
+    CHECK(!RemoteShouldFeedForward(true, false, true, true, true));
+    CHECK(RemoteShouldFeedForward(true, true, false, true, false));
+    CHECK(!RemoteShouldFeedForward(true, true, true, true, false));
+    CHECK(RemoteShouldFeedForward(true, true, true, true, true));
+    CHECK(RemoteShouldFeedForward(true, true, true, false, false));
+
+    /* Tap trigger -> single shot; hold >= 200ms -> continuous burst; auto-aim -> Scheme 1 pulse single / hold burst */
+    RemoteFireTrigger ft = {0};
+    RemoteFireCmd fc = RemoteFireStep(&ft, false, true, false, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 100U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 0U);
+    fc = RemoteFireStep(&ft, true, true, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 200U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 1U);
+    fc = RemoteFireStep(&ft, true, true, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 399U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 1U);
+    fc = RemoteFireStep(&ft, true, true, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 400U);
+    CHECK(!fc.single_fired && fc.burst_forward && fc.single_seq == 1U);
+    fc = RemoteFireStep(&ft, true, false, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 410U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 1U);
+    /* Quick second tap increments single_seq immediately and releases before burst */
+    fc = RemoteFireStep(&ft, true, true, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 450U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 2U);
+    fc = RemoteFireStep(&ft, true, false, false, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 500U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 2U);
+    /* Auto-aim Scheme 1: mode 1->2 rising edge fires 1 single shot; short pulse returns to 1 without burst */
+    fc = RemoteFireStep(&ft, true, true, true, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 600U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 2U);
+    fc = RemoteFireStep(&ft, true, true, true, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 605U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 3U);
+    fc = RemoteFireStep(&ft, true, true, true, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 620U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 3U);
+    fc = RemoteFireStep(&ft, true, true, true, true, false, false, VT03_TRIGGER_BURST_HOLD_MS, 625U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 3U);
+    /* Next mode 1->2 pulse triggers next single shot, and sustained >= 200ms transitions to burst */
+    fc = RemoteFireStep(&ft, true, true, true, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 700U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 4U);
+    fc = RemoteFireStep(&ft, true, true, true, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 899U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 4U);
+    fc = RemoteFireStep(&ft, true, true, true, true, true, false, VT03_TRIGGER_BURST_HOLD_MS, 900U);
+    CHECK(!fc.single_fired && fc.burst_forward && fc.single_seq == 4U);
+    /* vision_single_only = true blocks burst even when mode==2 is sustained */
+    fc = RemoteFireStep(&ft, true, true, true, true, true, true, VT03_TRIGGER_BURST_HOLD_MS, 950U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 4U);
+    fc = RemoteFireStep(&ft, true, true, true, true, false, true, VT03_TRIGGER_BURST_HOLD_MS, 960U);
+    CHECK(!fc.single_fired && !fc.burst_forward && fc.single_seq == 4U);
+    fc = RemoteFireStep(&ft, true, true, true, true, true, true, VT03_TRIGGER_BURST_HOLD_MS, 970U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 5U);
+    /* Auto-aim with vision autofire disabled uses manual tap/hold */
+    fc = RemoteFireStep(&ft, true, true, true, false, false, false, VT03_TRIGGER_BURST_HOLD_MS, 980U);
+    CHECK(fc.single_fired && !fc.burst_forward && fc.single_seq == 6U);
 }
 
 static void TestFoldYaw(void)
@@ -504,9 +593,59 @@ static void TestFoldYaw(void)
     CHECK(Near(y.ref, 1.0f - FOLD_MAX_LEAD_RAD, 0.0001f) && Near(y.vel, 0.0f, 0.0001f) && !y.aligned);
 }
 
+static void TestLoaderSingleStep(void)
+{
+    const float p_max = 12.56637f;
+    LoaderSingleState s = {0};
+    CHECK(Near(LOADER_SINGLE_STEP_RAD, 6.28318530718f / 12.0f, 0.0001f));
+
+    /* First sample initializes position without motion */
+    float pos = -12.40f;
+    LoaderSingle_UpdatePos(&s, pos, p_max);
+    CHECK(s.pos_valid && !s.active);
+    CHECK(Near(LoaderSingle_CalcVel(&s, LOADER_SINGLE_KP_DEFAULT, LOADER_SINGLE_MAX_VEL_RAD_S,
+                                    LOADER_SINGLE_MIN_VEL_RAD_S, LOADER_SINGLE_STOP_TOL_RAD,
+                                    LOADER_SINGLE_TIMEOUT_MS, 0U), 0.0f, 0.0001f));
+
+    /* Trigger 1/12 rev across -P_MAX -> +P_MAX wraparound boundary */
+    LoaderSingle_Trigger(&s, LOADER_SINGLE_STEP_RAD, 100U);
+    CHECK(s.active && Near(s.remaining_rad, LOADER_SINGLE_STEP_RAD, 0.0001f));
+    float traveled = 0.0f;
+    uint32_t t = 100U;
+    for (int step = 0; step < 300 && s.active; ++step) {
+        const float vel = LoaderSingle_CalcVel(&s, LOADER_SINGLE_KP_DEFAULT, LOADER_SINGLE_MAX_VEL_RAD_S,
+                                               LOADER_SINGLE_MIN_VEL_RAD_S, LOADER_SINGLE_STOP_TOL_RAD,
+                                               LOADER_SINGLE_TIMEOUT_MS, t);
+        if (!s.active) break;
+        CHECK(vel <= -LOADER_SINGLE_MIN_VEL_RAD_S + 0.0001f);
+        CHECK(vel >= -LOADER_SINGLE_MAX_VEL_RAD_S - 0.0001f);
+        const float dpos = vel * 0.001f;
+        pos += dpos;
+        if (pos < -p_max) pos += 2.0f * p_max;
+        traveled += -dpos;
+        t += 1U;
+        LoaderSingle_UpdatePos(&s, pos, p_max);
+    }
+    CHECK(!s.active);
+    CHECK(Near(traveled, LOADER_SINGLE_STEP_RAD, LOADER_SINGLE_STOP_TOL_RAD + 0.015f));
+
+    /* Rapid triple-tap caps remaining distance at 2 shots */
+    LoaderSingle_Trigger(&s, LOADER_SINGLE_STEP_RAD, 1000U);
+    LoaderSingle_Trigger(&s, LOADER_SINGLE_STEP_RAD, 1010U);
+    LoaderSingle_Trigger(&s, LOADER_SINGLE_STEP_RAD, 1020U);
+    CHECK(Near(s.remaining_rad, 2.0f * LOADER_SINGLE_STEP_RAD, 0.0001f));
+
+    /* Timeout aborts cleanly */
+    CHECK(Near(LoaderSingle_CalcVel(&s, LOADER_SINGLE_KP_DEFAULT, LOADER_SINGLE_MAX_VEL_RAD_S,
+                                    LOADER_SINGLE_MIN_VEL_RAD_S, LOADER_SINGLE_STOP_TOL_RAD,
+                                    LOADER_SINGLE_TIMEOUT_MS, 1020U + LOADER_SINGLE_TIMEOUT_MS), 0.0f, 0.0001f));
+    CHECK(!s.active);
+}
+
 int main(void)
 {
     TestFoldYaw();
+    TestLoaderSingleStep();
     TestVT03();
     CHECK(ChassisCommand_GetVehicleOwner(VEHICLE_MODE_LINKED_ROTATE) == VEHICLE_OWNER_LINKED);
     TestLinkedDrive();

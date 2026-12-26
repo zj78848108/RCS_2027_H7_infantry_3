@@ -39,7 +39,7 @@ namespace
 		// 顺序：左前、右前、右后、左后。
 		// 车轮朝车体正前方的 M6020 读数，按轮位排列：左前 ID6、右前 ID5、右后 ID7、左后 ID8。
 		constexpr uint16_t steer_zero_counts[count] = {340, 7161, 4388, 7195};
-		constexpr int8_t drive_signs[count] = {-1, -1, -1, -1}; // 四轮朝前时，负电机转速对应车辆前进
+		constexpr int8_t drive_signs[count] = {-1, 1, -1, -1}; // LF/RB/LB 负转速前进，RF 正转速前进
 		constexpr int8_t steer_signs[count] = {-1, -1, -1, -1}; // 俯视逆时针转动时，编码器计数按回绕规律减小
 
 		for (unsigned int i = 0; i < count; ++i)

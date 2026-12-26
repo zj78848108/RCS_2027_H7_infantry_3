@@ -45,6 +45,7 @@ typedef struct
     uint8_t linked;         /* 联动/独立测试时右杆不解释为底盘旋转 */
     uint8_t body_debug;     /* 1: 车体系驾驶模式 (折叠趴下行驶，right_x 控 wz) */
     uint8_t no_follow;      /* 1: NO_FOLLOW 纯平移测试模式 (wz=0) */
+    uint8_t chassis_lock;   /* 1: 自瞄/FOLLOW 临时锁车时原地锁死底盘 (NO_FOLLOW + vx=vy=wz=0，保持使能由 F405 驻车锁轮) */
     uint8_t auto_aim;       /* 左上 + 右上自瞄档 */
     uint8_t spin_request;   /* 联动自旋档，或独立驾驶档的拨轮请求 */
     uint8_t yaw_valid;      /* Yaw 电机反馈新鲜有效 */

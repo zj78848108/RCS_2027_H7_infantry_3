@@ -23,6 +23,9 @@ struct BoardFollowConfig
     float kp = BOARD_FOLLOW_KP;
     float ki = BOARD_FOLLOW_KI;
     float kd = BOARD_FOLLOW_KD;
+    float kff = BOARD_FOLLOW_KFF;
+    float ff_deadband_rad_s = BOARD_FOLLOW_FF_DEADBAND_RAD_S;
+    float ff_max_rad_s = BOARD_FOLLOW_FF_MAX_RAD_S;
     float max_output_rad_s = BOARD_FOLLOW_MAX_WZ_RAD_S;
     float deadband_rad = BOARD_FOLLOW_DEADBAND_RAD;
     float integral_limit_rad_s = BOARD_FOLLOW_INTEGRAL_LIMIT;
@@ -72,6 +75,7 @@ public:
     uint32_t RawRcFrames() const { return rc_raw_frames_; }
     uint32_t RawRcAgeMs(uint32_t now_ms) const;
     uint32_t LastPairAgeMs(uint32_t now_ms) const;
+    float FollowFeedforward() const { return follow_ff_; }
 
     BoardFollowConfig follow;
 
@@ -79,7 +83,7 @@ private:
     void LatchFault(uint8_t fault);
     void TryCommitPair(uint32_t now_ms);
     void ResetFollow();
-    float UpdateFollow(float error_rad, uint32_t now_ms);
+    float UpdateFollow(float error_rad, float ff_vel_rad_s, uint32_t now_ms);
 
     BoardControlOutput output_;
 
@@ -112,6 +116,7 @@ private:
     float follow_integral_;
     float follow_prev_error_;
     float follow_derivative_;
+    float follow_ff_;
 
     uint32_t rejected_frames_;
     uint32_t accepted_pairs_;

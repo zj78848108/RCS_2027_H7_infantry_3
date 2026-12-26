@@ -101,7 +101,16 @@ void ChassisCommand_Build(const ChassisCommandInputs_t *in, ChassisCommandOutput
 
     const float rotate = ChassisCommand_ClampStick(in->right_x) / BOARD_CHASSIS_STICK_FULL_SCALE;
 
-    if (in->body_debug != 0U)
+    if (in->chassis_lock != 0U)
+    {
+        /* 原地锁死底盘：下发 NO_FOLLOW + 零速度并保持使能，linked=1 屏蔽 F405 0x316 原始摇杆，由 3508 位置环驻车锁轮。 */
+        result.mode = BOARD_CHASSIS_MODE_NO_FOLLOW;
+        result.linked = 1U;
+        result.vx_mm_s = 0.0f;
+        result.vy_mm_s = 0.0f;
+        result.wz_rad_s = 0.0f;
+    }
+    else if (in->body_debug != 0U)
     {
         /* 折叠趴下模式：车体系控制，右摇杆横向控底盘旋转，不依赖 FOLLOW PID。 */
         result.mode = BOARD_CHASSIS_MODE_BODY_DEBUG;

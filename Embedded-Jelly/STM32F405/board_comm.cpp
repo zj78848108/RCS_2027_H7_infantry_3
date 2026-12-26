@@ -234,6 +234,7 @@ void BoardComm_Poll(uint32_t now_ms)
     g_board_comm_rx.remote_vy_mm_s = motion.vy_mm_s;
     g_board_comm_rx.remote_wz_mrad_s = motion.wz_mrad_s;
     g_board_comm_rx.remote_yaw_offset_cdeg = gimbal.yaw_offset_cdeg;
+    g_board_comm_rx.remote_yaw_imu_mrad_s = gimbal.yaw_imu_mrad_s;
     g_board_comm_rx.remote_mode = static_cast<uint8_t>(motion.mode_flags & BOARD_CHASSIS_MODE_MASK);
     g_board_comm_rx.remote_flags = motion.mode_flags;
     g_board_comm_rx.remote_sequence = s_core.LastCommittedSeq();
@@ -248,6 +249,7 @@ void BoardComm_Poll(uint32_t now_ms)
     g_board_comm_rx.chassis_vx_mm_s = output.vx_mm_s;
     g_board_comm_rx.chassis_vy_mm_s = output.vy_mm_s;
     g_board_comm_rx.chassis_wz_rad_s = output.wz_rad_s;
+    g_board_comm_rx.follow_ff_rad_s = s_core.FollowFeedforward();
     g_board_comm_rx.active_mode = output.mode;
     g_board_comm_rx.torque_inhibited = output.torque_inhibited ? 1U : 0U;
     g_board_comm_rx.zero_drive = output.zero_drive ? 1U : 0U;

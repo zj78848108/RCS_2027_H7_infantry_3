@@ -1,4 +1,5 @@
 #include "shoot.h"
+#include "loader_step.h"
 #include "robot_def.h"
 
 #include "dji_motor.h"
@@ -43,6 +44,14 @@ volatile float g_friction_kc_ff = 0.0f; /* 库仑静摩擦前馈: C620 电流指
 volatile float g_friction_ka_ff = 0.0f; /* 转动惯量加速度前馈: C620 电流指令 / (deg/s^2) */
 volatile float g_friction_ff_cmd = 0.0f;
 
+/* 拨弹轮 DM4310 单发/连发在线调参变量（一圈 12 发，单发默认步进 2*PI/12 = 0.5236 rad） */
+volatile float g_loader_single_step_rad = LOADER_SINGLE_STEP_RAD;
+volatile float g_loader_single_kp = LOADER_SINGLE_KP_DEFAULT;
+volatile float g_loader_single_vel_rad_s = LOADER_SINGLE_MAX_VEL_RAD_S;
+volatile float g_loader_burst_vel_rad_s = LOADER_SINGLE_MAX_VEL_RAD_S;
+volatile uint8_t g_loader_single_active = 0U;
+volatile float g_loader_single_remaining_rad = 0.0f;
+
 static float s_friction_ff_l = 0.0f;
 static float s_friction_ff_r = 0.0f;
 
@@ -58,6 +67,8 @@ static int8_t loader_jog_stall_dir;
 static uint32_t loader_jog_stall_since_ms;
 static uint8_t loader_jog_reversing;
 static uint32_t loader_jog_reverse_since_ms;
+static uint32_t loader_last_single_seq;
+static LoaderSingleState loader_single_state;
 #endif
 // static servo_instance *lid; 需要增加弹舱盖
 
@@ -109,6 +120,9 @@ void Shoot_RequestLoaderClearError(void)
     loader_jog_stall_dir = 0;
     loader_jog_reversing = 0U;
     loader_jog_reverse_since_ms = 0U;
+    LoaderSingle_Cancel(&loader_single_state);
+    g_loader_single_active = 0U;
+    g_loader_single_remaining_rad = 0.0f;
 #endif
 }
 
@@ -119,6 +133,13 @@ static void LoaderStopVelocityOnly(void)
     loader_jog_stall_timing = 0U;
     loader_jog_stall_dir = 0;
     loader_jog_reversing = 0U;
+}
+
+static float Shoot_ClampFloat(float val, float min_val, float max_val)
+{
+    if (val < min_val) return min_val;
+    if (val > max_val) return max_val;
+    return val;
 }
 
 static void LoaderUpdateManualJog(void)
@@ -138,19 +159,33 @@ static void LoaderUpdateManualJog(void)
                                          : 0U;
     DM_Motor_Set_Enable(loader_dm_motor, enable_requested);
 
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     const uint32_t last_feedback_ms = loader_dm_motor->Data.last_rx_ms;
+    const uint32_t rx_count = loader_dm_motor->Data.rx_count;
+    const uint8_t motor_state = loader_dm_motor->Data.State;
+    const float motor_pos = loader_dm_motor->Data.Position;
+    const float motor_vel = loader_dm_motor->Data.Velocity;
+    const float motor_torque = loader_dm_motor->Data.Torque;
+    __set_PRIMASK(primask);
+
     const uint32_t now_ms = HAL_GetTick();
-    const bool motor_ready = (loader_dm_motor->Data.rx_count > 0U) &&
+    const bool motor_ready = (rx_count > 0U) &&
                              ((uint32_t)(now_ms - last_feedback_ms) <= LOADER_JOG_TIMEOUT_MS) &&
-                             (loader_dm_motor->Data.State == 1U) &&
-                             isfinite(loader_dm_motor->Data.Velocity) &&
-                             isfinite(loader_dm_motor->Data.Torque);
+                             (motor_state == 1U) &&
+                             isfinite(motor_pos) &&
+                             isfinite(motor_vel) &&
+                             isfinite(motor_torque);
 
     if (enable_requested == 0U)
     {
         loader_jog_ready = 0U;
         loader_jog_stall_mask = 0U;
         loader_jog_stall_latched = 0U;
+        loader_last_single_seq = shoot_cmd_recv.loader_single_shot_seq;
+        LoaderSingle_Reset(&loader_single_state);
+        g_loader_single_active = 0U;
+        g_loader_single_remaining_rad = 0.0f;
         LoaderStopVelocityOnly();
         return;
     }
@@ -158,63 +193,101 @@ static void LoaderUpdateManualJog(void)
     if (!motor_ready)
     {
         loader_jog_ready = 0U;
+        loader_last_single_seq = shoot_cmd_recv.loader_single_shot_seq;
+        LoaderSingle_Reset(&loader_single_state);
+        g_loader_single_active = 0U;
+        g_loader_single_remaining_rad = 0.0f;
         LoaderStopVelocityOnly();
         return;
     }
 
+    (void)LoaderSingle_UpdatePos(&loader_single_state, motor_pos, loader_dm_motor->Param_Range.P_MAX);
+
     const float velocity_rad_s = shoot_cmd_recv.loader_jog_velocity_rad_s;
-    if (shoot_cmd_recv.load_mode != LOAD_MANUAL_JOG ||
+    const bool mode_valid = (shoot_cmd_recv.load_mode == LOAD_MANUAL_JOG ||
+                             shoot_cmd_recv.load_mode == LOAD_1_BULLET ||
+                             shoot_cmd_recv.load_mode == LOAD_BURSTFIRE ||
+                             shoot_cmd_recv.load_mode == LOAD_REVERSE);
+    if (!mode_valid ||
         shoot_cmd_recv.shoot_mode != SHOOT_OFF ||
         (uint32_t)(now_ms - shoot_cmd_recv.loader_jog_tick_ms) > LOADER_JOG_TIMEOUT_MS ||
         !isfinite(velocity_rad_s))
     {
         loader_jog_ready = 0U;
-        LoaderStopVelocityOnly();
-        return;
-    }
-
-    if (velocity_rad_s == 0.0f)
-    {
-        loader_jog_ready = 1U;
-        LoaderStopVelocityOnly();
-        return;
-    }
-
-    const bool is_forward_feed = (velocity_rad_s < 0.0f);
-    const uint8_t dir_bit = is_forward_feed ? 1U : 2U;
-    const int8_t req_dir = is_forward_feed ? -1 : 1;
-
-    if (loader_jog_ready == 0U || (loader_jog_stall_mask & dir_bit) != 0U)
-    {
+        loader_last_single_seq = shoot_cmd_recv.loader_single_shot_seq;
+        LoaderSingle_Cancel(&loader_single_state);
+        g_loader_single_active = 0U;
+        g_loader_single_remaining_rad = 0.0f;
         LoaderStopVelocityOnly();
         return;
     }
 
     const bool friction_cmd_on = (shoot_cmd_recv.friction_mode == FRICTION_DR16_TEST);
     const bool friction_fb_fresh = ((uint32_t)(now_ms - shoot_feedback_data.friction_feedback_tick_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
+    const bool forward_permitted = friction_fb_fresh && friction_cmd_on && (shoot_feedback_data.friction_ready != 0U);
+    const bool reverse_permitted = friction_fb_fresh && (shoot_cmd_recv.friction_mode == FRICTION_OFF) &&
+                                   (shoot_feedback_data.friction_stopped != 0U);
 
-    /* 手动退弹只允许双轮停稳后执行。正向堵转解堵仍走下方独立逻辑。 */
-    if (!friction_fb_fresh ||
-        (is_forward_feed && (!friction_cmd_on || !shoot_feedback_data.friction_ready)) ||
-        (!is_forward_feed && (shoot_cmd_recv.friction_mode != FRICTION_OFF ||
-                              !shoot_feedback_data.friction_stopped)))
+    if (velocity_rad_s == 0.0f && !loader_single_state.active && loader_jog_reversing == 0U)
     {
-        LoaderStopVelocityOnly();
-        return;
+        loader_jog_ready = 1U;
     }
 
-    /* 正转堵转后进入自动反转退弹阶段：固定 +3.0 rad/s 反转 200ms，期间也检测反转自身是否卡死 */
+    /* 消费点按单发序号边沿：摩擦轮未就绪或未解锁时直接丢弃，不缓存延迟误发 */
+    const uint32_t cmd_seq = shoot_cmd_recv.loader_single_shot_seq;
+    if (cmd_seq != loader_last_single_seq)
+    {
+        loader_last_single_seq = cmd_seq;
+        if (loader_jog_ready != 0U &&
+            forward_permitted &&
+            velocity_rad_s == 0.0f &&
+            (loader_jog_stall_mask & 1U) == 0U &&
+            loader_jog_reversing == 0U)
+        {
+            const float step_rad = Shoot_ClampFloat(g_loader_single_step_rad, 0.05f, PI);
+            LoaderSingle_Trigger(&loader_single_state, step_rad, now_ms);
+        }
+    }
+
+    /* 进入连发或手动退弹时立即接管，取消剩余单发步进 */
+    if (velocity_rad_s != 0.0f)
+    {
+        LoaderSingle_Cancel(&loader_single_state);
+    }
+
+    if (!forward_permitted)
+    {
+        LoaderSingle_Cancel(&loader_single_state);
+        if (velocity_rad_s <= 0.0f)
+        {
+            g_loader_single_active = 0U;
+            g_loader_single_remaining_rad = 0.0f;
+            LoaderStopVelocityOnly();
+            return;
+        }
+    }
+
+    /* 正转堵转后进入自动反转退弹阶段：固定 +3.0 rad/s 反转 200ms */
     if (loader_jog_reversing != 0U)
     {
-        if (!is_forward_feed)
+        if (velocity_rad_s > 0.0f)
         {
             /* 操作手主动切回手动反转时，退出自动反转状态机并直接执行手动反转 */
             loader_jog_reversing = 0U;
             loader_jog_stall_timing = 0U;
             loader_jog_stall_dir = 0;
         }
+        else if (!forward_permitted)
+        {
+            g_loader_single_active = 0U;
+            g_loader_single_remaining_rad = 0.0f;
+            LoaderStopVelocityOnly();
+            return;
+        }
         else if ((uint32_t)(now_ms - loader_jog_reverse_since_ms) < LOADER_JOG_UNJAM_REVERSE_TIME_MS)
         {
+            g_loader_single_active = 0U;
+            g_loader_single_remaining_rad = 0.0f;
             DM_Motor_Set_Velocity_Target(loader_dm_motor, LOADER_JOG_UNJAM_REVERSE_VEL_RAD_S);
             return;
         }
@@ -226,8 +299,52 @@ static void LoaderUpdateManualJog(void)
         }
     }
 
-    if (fabsf(loader_dm_motor->Data.Velocity) < LOADER_JOG_STALL_SPEED_RAD_S &&
-        fabsf(loader_dm_motor->Data.Torque) > LOADER_JOG_STALL_TORQUE_NM)
+    float desired_vel = velocity_rad_s;
+    if (desired_vel == 0.0f && loader_single_state.active)
+    {
+        const float kp = Shoot_ClampFloat(g_loader_single_kp, 1.0f, 80.0f);
+        const float max_vel = Shoot_ClampFloat(g_loader_single_vel_rad_s, 1.0f, -LOADER_JOG_MIN_VELOCITY_RAD_S);
+        const float min_vel = (LOADER_SINGLE_MIN_VEL_RAD_S < max_vel) ? LOADER_SINGLE_MIN_VEL_RAD_S : max_vel;
+        desired_vel = LoaderSingle_CalcVel(&loader_single_state, kp, max_vel, min_vel,
+                                           LOADER_SINGLE_STOP_TOL_RAD, LOADER_SINGLE_TIMEOUT_MS, now_ms);
+    }
+
+    g_loader_single_active = loader_single_state.active ? 1U : 0U;
+    g_loader_single_remaining_rad = loader_single_state.active ? loader_single_state.remaining_rad : 0.0f;
+
+    if (desired_vel == 0.0f)
+    {
+        loader_jog_ready = 1U;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    const bool is_forward_feed = (desired_vel < 0.0f);
+    const uint8_t dir_bit = is_forward_feed ? 1U : 2U;
+    const int8_t req_dir = is_forward_feed ? -1 : 1;
+
+    if (loader_jog_ready == 0U || (loader_jog_stall_mask & dir_bit) != 0U)
+    {
+        LoaderSingle_Cancel(&loader_single_state);
+        g_loader_single_active = 0U;
+        g_loader_single_remaining_rad = 0.0f;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    /* 手动退弹只允许双轮停稳后执行。正向堵转解堵仍走下方独立逻辑。 */
+    if ((is_forward_feed && !forward_permitted) ||
+        (!is_forward_feed && !reverse_permitted))
+    {
+        LoaderSingle_Cancel(&loader_single_state);
+        g_loader_single_active = 0U;
+        g_loader_single_remaining_rad = 0.0f;
+        LoaderStopVelocityOnly();
+        return;
+    }
+
+    if (fabsf(motor_vel) < LOADER_JOG_STALL_SPEED_RAD_S &&
+        fabsf(motor_torque) > LOADER_JOG_STALL_TORQUE_NM)
     {
         if (loader_jog_stall_timing == 0U || loader_jog_stall_dir != req_dir)
         {
@@ -239,7 +356,10 @@ static void LoaderUpdateManualJog(void)
         {
             if (is_forward_feed)
             {
-                /* 正转拨弹堵转：触发自动反转退弹，不锁死正转 */
+                /* 正转拨弹堵转（单发或连发）：取消当前单发并触发自动反转退弹，不锁死正转 */
+                LoaderSingle_Cancel(&loader_single_state);
+                g_loader_single_active = 0U;
+                g_loader_single_remaining_rad = 0.0f;
                 loader_jog_reversing = 1U;
                 loader_jog_reverse_since_ms = now_ms;
                 loader_jog_stall_timing = 0U;
@@ -260,25 +380,10 @@ static void LoaderUpdateManualJog(void)
         loader_jog_stall_dir = 0;
     }
 
-    float cmd_vel = velocity_rad_s;
-    if (cmd_vel < LOADER_JOG_MIN_VELOCITY_RAD_S)
-    {
-        cmd_vel = LOADER_JOG_MIN_VELOCITY_RAD_S;
-    }
-    else if (cmd_vel > LOADER_JOG_MAX_VELOCITY_RAD_S)
-    {
-        cmd_vel = LOADER_JOG_MAX_VELOCITY_RAD_S;
-    }
+    const float cmd_vel = Shoot_ClampFloat(desired_vel, LOADER_JOG_MIN_VELOCITY_RAD_S, LOADER_JOG_MAX_VELOCITY_RAD_S);
     DM_Motor_Set_Velocity_Target(loader_dm_motor, cmd_vel);
 }
 #endif
-
-static float Shoot_ClampFloat(float val, float min_val, float max_val)
-{
-    if (val < min_val) return min_val;
-    if (val > max_val) return max_val;
-    return val;
-}
 
 static void FrictionUpdate(void)
 {

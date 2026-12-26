@@ -27,6 +27,7 @@ typedef struct
     int16_t remote_vy_mm_s;
     int16_t remote_wz_mrad_s;
     int16_t remote_yaw_offset_cdeg; /* 0x313 云台相对角 */
+    int16_t remote_yaw_imu_mrad_s;  /* 0x313 云台 IMU Yaw 角速度 (mrad/s，左转为正) */
     uint8_t remote_mode;
     uint8_t remote_flags;
     uint8_t remote_sequence;
@@ -40,6 +41,7 @@ typedef struct
     float chassis_vx_mm_s;
     float chassis_vy_mm_s;
     float chassis_wz_rad_s;
+    float follow_ff_rad_s;     /* FOLLOW 前馈项当前输出 (rad/s) */
     uint8_t active_mode;
     /* 安全状态 */
     uint8_t torque_inhibited;
