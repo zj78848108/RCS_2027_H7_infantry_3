@@ -39,10 +39,13 @@ volatile float g_friction_target_speed_deg_s = FRICTION_FIXED_TARGET_SPEED;
 volatile float g_friction_accel_deg_s_per_ms = FRICTION_TEST_ACCEL_DEG_S_PER_MS;
 volatile float g_friction_decel_deg_s_per_ms = FRICTION_TEST_DECEL_DEG_S_PER_MS;
 volatile uint8_t g_friction_ff_enable = 1U;
-volatile float g_friction_kv_ff = 0.0f; /* 粘滞/风阻前馈: C620 电流指令 / (deg/s) */
+volatile float g_friction_kv_ff = 0.003f; /* 粘滞/风阻前馈: C620 电流指令 / (deg/s) */
 volatile float g_friction_kc_ff = 0.0f; /* 库仑静摩擦前馈: C620 电流指令 */
 volatile float g_friction_ka_ff = 0.0f; /* 转动惯量加速度前馈: C620 电流指令 / (deg/s^2) */
 volatile float g_friction_ff_cmd = 0.0f;
+/* 摩擦轮单轮独立测试掩码（Watch / 调试器可实时修改）:
+ * 0 = 两轮都停, 1 = 仅左轮转, 2 = 仅右轮转, 3 = 两轮同时转（默认） */
+volatile uint8_t g_friction_wheel_enable_mask = 3U;
 
 /* 拨弹轮 DM4310 单发/连发在线调参变量（一圈 12 发，单发默认步进 2*PI/12 = 0.5236 rad） */
 volatile float g_loader_single_step_rad = LOADER_SINGLE_STEP_RAD;
@@ -516,8 +519,10 @@ static void FrictionUpdate(void)
     }
 
     const bool motors_active = legacy_enabled || (dr16_test_active != 0U && !brake_hold_off);
+    const bool left_active = motors_active && ((g_friction_wheel_enable_mask & 0x01U) != 0U);
+    const bool right_active = motors_active && ((g_friction_wheel_enable_mask & 0x02U) != 0U);
     float ff_cmd = 0.0f;
-    if (motors_active && g_friction_ff_enable != 0U)
+    if ((left_active || right_active) && g_friction_ff_enable != 0U)
     {
         const uint32_t dt_ms = (elapsed_ms == 0U) ? 1U : ((elapsed_ms <= 20U) ? elapsed_ms : 20U);
         const float accel_deg_s2 = (ramp_ref_deg_s - prev_ramp_ref_deg_s) / ((float)dt_ms * 0.001f);
@@ -531,23 +536,29 @@ static void FrictionUpdate(void)
     }
     prev_ramp_ref_deg_s = ramp_ref_deg_s;
     g_friction_ff_cmd = ff_cmd;
-    s_friction_ff_l = ff_cmd;
-    s_friction_ff_r = -ff_cmd; /* 右轮安装反向，current_feedforward_ptr 在 motor_reverse_flag 之后叠加 */
+    s_friction_ff_l = left_active ? ff_cmd : 0.0f;
+    s_friction_ff_r = right_active ? -ff_cmd : 0.0f; /* 右轮安装反向，current_feedforward_ptr 在 motor_reverse_flag 之后叠加 */
 
     /* DJI 驱动在速度环前对右轮取反，有效目标为左正、右负。 */
-    DJIMotorSetRef(friction_l, ramp_ref_deg_s);
-    DJIMotorSetRef(friction_r, ramp_ref_deg_s);
-    if (motors_active)
+    DJIMotorSetRef(friction_l, left_active ? ramp_ref_deg_s : 0.0f);
+    DJIMotorSetRef(friction_r, right_active ? ramp_ref_deg_s : 0.0f);
+    if (left_active)
     {
         DJIMotorEnable(friction_l);
-        DJIMotorEnable(friction_r);
     }
     else
     {
         DJIMotorStop(friction_l);
-        DJIMotorStop(friction_r);
         /* DJIMotorControl 在 MOTOR_STOP 时仍会执行 PIDCalculate，这里同步清零避免残留 Iout */
         Shoot_ResetFrictionPID(friction_l);
+    }
+    if (right_active)
+    {
+        DJIMotorEnable(friction_r);
+    }
+    else
+    {
+        DJIMotorStop(friction_r);
         Shoot_ResetFrictionPID(friction_r);
     }
 }
@@ -588,13 +599,14 @@ void ShootInit()
         },
         .controller_param_init_config = {
             .speed_PID = {
-                .Kp = 20, // 20
-                .Ki = 1, // 1
-                .Kd = 0,
-                .Improve = PID_Integral_Limit,
-                .IntegralLimit = 10000,
+                .Kp = 8.0f,
+                .Ki = 0.6f,
+                .Kd = 0.0f,
+                .Improve = PID_Integral_Limit | PID_OutputFilter,
+                .IntegralLimit = 1500,
                 .MaxOut = 15000,
-							  .DeadBand = 30,
+                .DeadBand = 0.0f,
+                .Output_LPF_RC = 0.004f,
             },
             .current_PID = {
                 .Kp = 0.7, // 0.7

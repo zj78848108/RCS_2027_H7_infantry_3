@@ -23,6 +23,8 @@ VisualGDB/
 
 # Visual Studio 本地缓存
 RCS_H7/.vs/
+*.vgdbcmake.*.user
+.vscode/settings.json
 
 *.json
 *.rdb
