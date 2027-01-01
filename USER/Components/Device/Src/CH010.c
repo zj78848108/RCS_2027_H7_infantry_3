@@ -220,8 +220,17 @@ bool CH010_ParseBuffer(const uint8_t *buf, uint16_t len)
             ch010_info.data.gyro_xyz[2] = gyro.yaw;   /* offset +32: Gz */
             ch010_info.data.yaw_total = (float)ch010_info.data.yaw_round * CH010_YAW_WRAP_FULL + angle.yaw;
 
+            ch010_info.payload_len = data_len;
+            ch010_info.frame_has_quat = has_quat;
             if (has_quat)
             {
+                if (ch010_info.data.has_quat &&
+                    memcmp(ch010_info.data.quat, quat, sizeof(quat)) != 0)
+                {
+                    ch010_info.quat_changes++;
+                }
+                ch010_info.quat_frames++;
+                ch010_info.last_quat_ms = now_ms;
                 memcpy(ch010_info.data.quat, quat, sizeof(quat));
                 ch010_info.data.has_quat = true;
             }
@@ -299,6 +308,12 @@ bool CH010_ReadSample(CH010_Sample_t *sample)
     sample->has_quat = ch010_info.data.has_quat;
     sample->is_online = ch010_info.is_online;
     sample->frame_count = ch010_info.frame_count;
+    sample->quat_frames = ch010_info.quat_frames;
+    sample->quat_changes = ch010_info.quat_changes;
+    sample->err_count = ch010_info.err_count;
+    sample->payload_len = ch010_info.payload_len;
+    sample->frame_has_quat = ch010_info.frame_has_quat;
+    const uint32_t last_quat_ms = ch010_info.last_quat_ms;
     last_rx_ms = ch010_info.last_rx_ms;
     __set_PRIMASK(primask);
 
@@ -308,7 +323,9 @@ bool CH010_ReadSample(CH010_Sample_t *sample)
         return false;
     }
 
-    sample->age_ms = HAL_GetTick() - last_rx_ms;
+    const uint32_t now_ms = HAL_GetTick();
+    sample->age_ms = now_ms - last_rx_ms;
+    sample->quat_age_ms = sample->has_quat ? now_ms - last_quat_ms : UINT32_MAX;
     return true;
 }
 

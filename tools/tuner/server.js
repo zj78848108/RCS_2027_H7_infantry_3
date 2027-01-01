@@ -224,6 +224,8 @@ const PITCH_SYMBOLS = [
 ];
 
 const FRICTION_SYMBOLS = [
+  'g_friction_test_wheel',
+  'g_friction_test_wheel_request',
   'friction_l',
   'friction_r',
   'shoot_feedback_data',
@@ -774,8 +776,9 @@ async function readAllParamsAndStatus(opts = null) {
       pitchMotorRxCount: rx,
       fricLTemp: 33,
       fricRTemp: 34,
-      fricLStopFlag: mockFricState.active ? 1 : 0,
-      fricRStopFlag: mockFricState.active ? 1 : 0,
+      fricWheel: mockFricState.wheel,
+      fricLStopFlag: mockFricState.active && mockFricState.wheel !== 2 ? 1 : 0,
+      fricRStopFlag: mockFricState.active && mockFricState.wheel !== 1 ? 1 : 0,
       fricLFeedbackRx: 1,
       fricRFeedbackRx: 1,
       fricReady: mockFricState.ready ? 1 : 0,
@@ -856,6 +859,10 @@ async function readAllParamsAndStatus(opts = null) {
       state.status.fricCurrentAvg = curW > 32767 ? curW - 65536 : curW;
       state.status.fricStopped = stopped;
       state.status.fricReady = ready;
+    }
+    state.status.fricWheel = null;
+    if (state.symbols.g_friction_test_wheel && state.symbols.g_friction_test_wheel_request) {
+      [state.status.fricWheel] = await ocd.readMemory(state.symbols.g_friction_test_wheel.addr, 8, 1);
     }
     if (state.symbols.g_friction_ff_cmd) {
       const [w] = await ocd.readMemory(state.symbols.g_friction_ff_cmd.addr, 32, 1);
@@ -1046,7 +1053,28 @@ async function readYawDebugSample() {
 // w[10]motor_vel_rad_s w[11]cmd_vel_rad_s w[12]cmd_kd w[13]cmd_torque_nm
 // w[14]vel_ff_deg_s w[15]acc_ff_nm w[16]fric_ff_nm w[17]total_ff_nm
 // w[18]= {test_mode[7:0], lock_active[15:8], speed_only[23:16], imu_fresh[31:24]}
-const PITCH_DBG_SIZE_WORDS = 19;
+// PIT1 appends a diagnostic block at word 20. Older ELFs keep the original read.
+const PITCH_DIAG_WORDS = 42;
+function decodePitchDiagnostics(w) {
+  if (w[20] !== 0x50495431) return {};
+  const diag = {
+    p_angle_i_deg_s: u32ToF32(w[21]), p_speed_i_nm: u32ToF32(w[22]),
+    p_motor_rx: w[40], p_tick_ms: w[41], ch_frames: w[32],
+  };
+  if (!w[32]) return diag;
+  Object.assign(diag, {
+    ch_pitch_deg: u32ToF32(w[23]), ch_roll_deg: u32ToF32(w[24]),
+    ch_ax_g: u32ToF32(w[29]), ch_ay_g: u32ToF32(w[30]), ch_az_g: u32ToF32(w[31]),
+    ch_quat_frames: w[33], ch_quat_changes: w[34], ch_age_ms: w[35],
+    ch_has_quat: w[37], ch_errors: w[38], ch_payload_len: w[39],
+  });
+  // A short frame can leave a previous quaternion in the control cache.
+  if (w[36] !== 0xffffffff) diag.ch_quat_age_ms = w[36];
+  if (w[37]) {
+    for (const [i, axis] of [...'wxyz'].entries()) diag['ch_q' + axis] = u32ToF32(w[25 + i]);
+  }
+  return diag;
+}
 
 async function readPitchDebugSample() {
   if (state.mockMode) {
@@ -1080,10 +1108,19 @@ async function readPitchDebugSample() {
       p_cmd_torque_nm: 0.2 * Math.sin(t), p_speed_pid_nm: 0.1 * Math.sin(t),
       p_vel_ff_deg_s: velRef * mockParams.gimbal_pitch_vel_ff_gain,
       p_lock_active: mockParams.g_gimbal_pitch_lock_enable, p_imu_fresh: 1,
+      p_motor_deg: measure + 2, p_motor_rx: nowMs >>> 0, p_tick_ms: nowMs >>> 0,
+      p_angle_i_deg_s: 0.1 * Math.sin(t), p_speed_i_nm: 0.02 * Math.cos(t),
+      ch_pitch_deg: -measure, ch_roll_deg: 0, ch_frames: nowMs >>> 0,
+      ch_quat_frames: nowMs >>> 0, ch_quat_changes: nowMs >>> 0,
+      ch_has_quat: 1, ch_age_ms: 0, ch_quat_age_ms: 0, ch_errors: 0, ch_payload_len: 76,
+      ch_qw: Math.cos(measure * Math.PI / 360), ch_qx: 0,
+      ch_qy: -Math.sin(measure * Math.PI / 360), ch_qz: 0,
+      ch_ax_g: Math.sin(measure * Math.PI / 180), ch_ay_g: 0, ch_az_g: Math.cos(measure * Math.PI / 180),
     };
   }
   if (!ocd.connected || !state.symbols.g_gimbal_pitch_dbg) return null;
-  const w = await ocd.readMemory(state.symbols.g_gimbal_pitch_dbg.addr, 32, PITCH_DBG_SIZE_WORDS);
+  const sym = state.symbols.g_gimbal_pitch_dbg;
+  const w = await ocd.readMemory(sym.addr, 32, sym.size >= PITCH_DIAG_WORDS * 4 ? PITCH_DIAG_WORDS : 19);
   const flags = w[18];
   return {
     t:                  Date.now(),
@@ -1098,6 +1135,8 @@ async function readPitchDebugSample() {
     p_speed_pid_nm:     u32ToF32(w[7]),
     p_grav_ff_nm:       u32ToF32(w[8]),
     p_motor_pos_rad:    u32ToF32(w[9]),
+    p_motor_deg:        u32ToF32(w[9]) * 180 / Math.PI,
+    ...decodePitchDiagnostics(w),
     p_cmd_torque_nm:    u32ToF32(w[13]),
     p_vel_ff_deg_s:     u32ToF32(w[14]),
     p_acc_ff_nm:        u32ToF32(w[15]),
@@ -1108,13 +1147,14 @@ async function readPitchDebugSample() {
 
 // -------------------- Friction Wheel Debug Sample --------------------
 const mockFricState = {
+  wheel: 0,
   rampRef: 0,
   lSpeed: 0,
   rSpeed: 0,
   lCur: 0,
   rCur: 0,
   ffCmd: 0,
-  active: true,
+  active: false,
   ready: false,
   stopped: true,
   lastTs: Date.now(),
@@ -1151,6 +1191,41 @@ async function readFrictionWheelTelemetry(ptr) {
   };
 }
 
+let choosingWheel = false;
+async function selectFrictionWheel(wheel) {
+  if (![0, 1, 2].includes(wheel)) throw new Error('无效的选轮模式');
+  if (choosingWheel) throw new Error('正在确认选轮');
+  choosingWheel = true;
+  try {
+    if (state.mockMode) {
+      if (!mockFricState.stopped || mockFricState.active || mockParams.g_friction_target_speed_deg_s)
+        throw new Error('模拟模式请先归零并等待停稳');
+      mockFricState.wheel = wheel;
+    } else {
+      const req = state.symbols.g_friction_test_wheel_request;
+      const actual = state.symbols.g_friction_test_wheel;
+      const feedback = state.symbols.shoot_feedback_data;
+      if (!ocd.connected || !req || !actual || !feedback) throw new Error('请连接并加载匹配的选轮固件 ELF');
+      const [stopped] = await ocd.readMemory(feedback.addr + 4, 8, 1);
+      if (stopped !== 1) throw new Error('请关闭摩擦轮并等待双轮停稳');
+      await ocd.writeMemory(req.addr, 8, wheel);
+      for (let i = 0; i < 10; i++) {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        const [pending] = await ocd.readMemory(req.addr, 8, 1);
+        if (pending === 255) break;
+        if (i === 9) throw new Error('固件未响应，请检查连接和实际选轮');
+      }
+      const [applied] = await ocd.readMemory(actual.addr, 8, 1);
+      state.status.fricWheel = applied;
+      if (applied !== wheel) throw new Error('固件拒绝切换，请检查遥控器开关及双轮反馈');
+    }
+    state.status.fricWheel = wheel;
+    addLog('已确认摩擦轮模式 ' + ['双轮', '仅左轮', '仅右轮'][wheel]);
+  } finally {
+    choosingWheel = false;
+  }
+}
+
 async function readFrictionDebugSample() {
   if (state.mockMode) {
     const nowMs = Date.now();
@@ -1181,10 +1256,15 @@ async function readFrictionDebugSample() {
       : 0;
     mockFricState.ffCmd = Math.max(-6000, Math.min(6000, ff));
 
-    const lErr = mockFricState.rampRef - mockFricState.lSpeed;
-    const rErr = mockFricState.rampRef - mockFricState.rSpeed;
+    const left = mockFricState.wheel !== 2, right = mockFricState.wheel !== 1;
+    if (!left) mockFricState.lSpeed = 0;
+    if (!right) mockFricState.rSpeed = 0;
+    const lErr = left ? mockFricState.rampRef - mockFricState.lSpeed : 0;
+    const rErr = right ? mockFricState.rampRef - mockFricState.rSpeed : 0;
     mockFricState.lCur = 0.025 * mockFricState.lSpeed + 0.6 * lErr + (Math.random() - 0.5) * 35;
     mockFricState.rCur = 0.027 * mockFricState.rSpeed + 0.6 * rErr + (Math.random() - 0.5) * 35;
+    if (!left) mockFricState.lCur = 0;
+    if (!right) mockFricState.rCur = 0;
     mockFricState.active = target > 0 || mockFricState.rampRef > 0;
     mockFricState.stopped = target === 0 && Math.abs(mockFricState.lSpeed) <= 180 && Math.abs(mockFricState.rSpeed) <= 180;
     mockFricState.ready = target > 0 && mockFricState.lSpeed >= target * 0.9 && mockFricState.rSpeed >= target * 0.9;
@@ -1244,7 +1324,7 @@ async function readFrictionDebugSample() {
   const rSpeedAligned = -r.speed_aps;
   return {
     t: Date.now(),
-    f_target_deg_s: l.pid_ref,
+    f_target_deg_s: l.stop_flag === 1 ? l.pid_ref : r.pid_ref,
     f_l_speed_deg_s: l.speed_aps,
     f_r_speed_deg_s: rSpeedAligned,
     f_lr_diff_deg_s: l.speed_aps - rSpeedAligned,
@@ -1257,7 +1337,7 @@ async function readFrictionDebugSample() {
     f_l_cur_out: l.cur_out,
     f_r_cur_out: -r.cur_out,
     f_ff_cmd: ffCmd,
-    f_active: (l.stop_flag === 1 && r.stop_flag === 1) ? 1 : 0,
+    f_active: (l.stop_flag === 1 || r.stop_flag === 1) ? 1 : 0,
     f_ready: ready,
     f_stopped: stopped,
   };
@@ -1616,6 +1696,14 @@ const server = http.createServer(async (req, res) => {
       const ok = loadElf(body.elfPath || null);
       broadcastState();
       sendJson(res, 200, { ok, state: getPublicState() });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/friction/wheel') {
+      const { wheel } = await readJsonBody(req);
+      await selectFrictionWheel(wheel);
+      broadcastState();
+      sendJson(res, 200, { ok: true, wheel });
       return;
     }
 

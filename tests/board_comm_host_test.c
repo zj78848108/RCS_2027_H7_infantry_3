@@ -67,7 +67,7 @@ static void TestInactiveOrUnsafeMatrix(void)
         ChassisCommand_Build(&in, &out);
         CHECK(out.mode == BOARD_CHASSIS_MODE_FOLLOW);
         CHECK(out.enable == 0U);
-        CHECK(Near(out.vx_mm_s, 500.0f, 0.01f) && Near(out.vy_mm_s, -500.0f, 0.01f));
+        CHECK(Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f) && Near(out.vy_mm_s, -0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
         CHECK(out.wz_rad_s == 0.0f);
     }
     ChassisCommandInputs_t in = ValidInputs();
@@ -95,21 +95,21 @@ static void TestStickMappingDeadbandAndSaturation(void)
     CHECK(out.mode == BOARD_CHASSIS_MODE_FOLLOW);
     CHECK(out.rc_online == 1U && out.interlock == 1U && out.yaw_valid == 1U && out.imu_valid == 1U);
     CHECK(out.estop == 0U);
-    CHECK(Near(out.vx_mm_s, 500.0f, 0.01f));   /* 左摇杆向上 -> 云台系前方 +vx */
-    CHECK(Near(out.vy_mm_s, -500.0f, 0.01f));  /* 左摇杆向右 -> 底盘右侧，vy 为负 */
+    CHECK(Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));   /* 左摇杆向上 -> 云台系前方 +vx */
+    CHECK(Near(out.vy_mm_s, -0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));  /* 左摇杆向右 -> 底盘右侧，vy 为负 */
     CHECK(out.wz_rad_s == 0.0f);
 
     in.left_x = -660;
     in.left_y = 660;
     ChassisCommand_Build(&in, &out);
-    CHECK(Near(out.vx_mm_s, 1000.0f, 0.01f));
-    CHECK(Near(out.vy_mm_s, 1000.0f, 0.01f));
+    CHECK(Near(out.vx_mm_s, BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
+    CHECK(Near(out.vy_mm_s, BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
 
     in.left_x = 700; /* 超范围按满量程限幅 */
     in.left_y = 700;
     ChassisCommand_Build(&in, &out);
-    CHECK(Near(out.vx_mm_s, 1000.0f, 0.01f));
-    CHECK(Near(out.vy_mm_s, -1000.0f, 0.01f));
+    CHECK(Near(out.vx_mm_s, BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
+    CHECK(Near(out.vy_mm_s, -BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
 
     in.left_x = 50; /* 死区边界（含）为 0 */
     in.left_y = -50;
@@ -117,7 +117,7 @@ static void TestStickMappingDeadbandAndSaturation(void)
     CHECK(out.vx_mm_s == 0.0f && out.vy_mm_s == 0.0f);
     in.left_y = 51;
     ChassisCommand_Build(&in, &out);
-    CHECK(Near(out.vx_mm_s, 51.0f / 660.0f * 1000.0f, 0.01f));
+    CHECK(Near(out.vx_mm_s, 51.0f / 660.0f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
 }
 
 static void TestModeSelectionFollowManualAndSpin(void)
@@ -134,7 +134,7 @@ static void TestModeSelectionFollowManualAndSpin(void)
     ChassisCommand_Build(&in, &out);
     CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
     CHECK(Near(out.wz_rad_s, -1.5f, 0.001f));
-    CHECK(Near(out.vx_mm_s, 500.0f, 0.01f)); /* 平移仍是云台系输入 */
+    CHECK(Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f)); /* 平移仍是云台系输入 */
 
     in.right_x = -660;
     ChassisCommand_Build(&in, &out);
@@ -150,7 +150,7 @@ static void TestModeSelectionFollowManualAndSpin(void)
     ChassisCommand_Build(&in, &out);
     CHECK(out.mode == BOARD_CHASSIS_MODE_ROTATE);
     CHECK(Near(out.wz_rad_s, BOARD_CHASSIS_SPIN_WZ_RAD_S, 0.001f));
-    CHECK(Near(out.vx_mm_s, 500.0f, 0.01f)); /* 自旋时仍可平移 */
+    CHECK(Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f)); /* 自旋时仍可平移 */
 
     in.right_x = 0;
     in.auto_aim = 1U;
@@ -305,10 +305,10 @@ static void TestLinkedDrive(void)
     in.left_y = 330;
     ChassisCommand_Build(&in, &out);
     CHECK(out.linked && out.enable && out.mode == BOARD_CHASSIS_MODE_FOLLOW);
-    CHECK(out.raw_ch[0] == 660 && out.wz_rad_s == 0 && out.vx_mm_s == 500);
+    CHECK(out.raw_ch[0] == 660 && out.wz_rad_s == 0 && Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
     in.spin_request = 1U; /* 中上 */
     ChassisCommand_Build(&in, &out);
-    CHECK(out.mode == BOARD_CHASSIS_MODE_ROTATE && out.wz_rad_s == 4 && out.vx_mm_s == 500);
+    CHECK(out.mode == BOARD_CHASSIS_MODE_ROTATE && out.wz_rad_s == 4 && Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
     in.spin_request = 0U; /* 上中 */
     ChassisCommand_Build(&in, &out);
     CHECK(out.mode == BOARD_CHASSIS_MODE_FOLLOW);
@@ -327,7 +327,7 @@ static void TestLinkedDrive(void)
     in.yaw_valid = 0U;
     ChassisCommand_Build(&in, &out);
     CHECK(out.mode == BOARD_CHASSIS_MODE_BODY_DEBUG);
-    CHECK(Near(out.vx_mm_s, 500.0f, 0.01f));
+    CHECK(Near(out.vx_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
     CHECK(Near(out.wz_rad_s, -1.5f, 0.001f));
     CHECK(out.enable == 0U); /* 仍需 yaw_valid && imu_valid && interlock_ok */
     in.yaw_valid = 1U;
@@ -343,7 +343,7 @@ static void TestLinkedDrive(void)
     ChassisCommand_Build(&in, &out);
     CHECK(out.linked == 1U && out.enable == 1U);
     CHECK(out.mode == BOARD_CHASSIS_MODE_NO_FOLLOW);
-    CHECK(Near(out.vy_mm_s, 500.0f, 0.01f));
+    CHECK(Near(out.vy_mm_s, 0.5f * BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
     CHECK(out.wz_rad_s == 0.0f);
 
     /* d. 自瞄锁死底盘：NO_FOLLOW + vx=vy=wz=0，保持使能与 linked=1，屏蔽摇杆和小陀螺。 */
@@ -642,6 +642,56 @@ static void TestLoaderSingleStep(void)
     CHECK(!s.active);
 }
 
+static void TestLinearRamp(void)
+{
+    ChassisLinearRamp_t ramp = {0};
+    ChassisCommandInputs_t in = ValidInputs();
+    ChassisCommandOutput_t out;
+
+    /* 1. 加速斜坡：满杆向前，每 100ms 递增 350 mm/s (accel=3500 mm/s^2) */
+    in.left_y = 660;
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.1f, 3500.0f, 8000.0f);
+    CHECK(Near(out.vx_mm_s, 350.0f, 0.01f) && Near(out.vy_mm_s, 0.0f, 0.01f));
+
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.1f, 3500.0f, 8000.0f);
+    CHECK(Near(out.vx_mm_s, 700.0f, 0.01f));
+
+    /* 2. 减速斜坡：松杆归零，按 decel=8000 mm/s^2 快速制动（0.05s 减 400） */
+    in.left_y = 0;
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.05f, 3500.0f, 8000.0f);
+    CHECK(Near(out.vx_mm_s, 300.0f, 0.01f));
+
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.05f, 3500.0f, 8000.0f);
+    CHECK(Near(out.vx_mm_s, 0.0f, 0.01f));
+
+    /* 3. 2D 矢量等比斜坡：对角满推，矢量变化量 <= accel * dt */
+    in.left_x = -660;
+    in.left_y = 660;
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.1f, 3500.0f, 8000.0f);
+    const float diag_expected = 350.0f / sqrtf(2.0f);
+    CHECK(Near(out.vx_mm_s, diag_expected, 0.05f) && Near(out.vy_mm_s, diag_expected, 0.05f));
+
+    /* 4. 急停/失能立即清零斜坡状态，恢复后从 0 重新起坡 */
+    in.rc_estop = 1U;
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.1f, 3500.0f, 8000.0f);
+    CHECK(out.vx_mm_s == 0.0f && out.vy_mm_s == 0.0f);
+    CHECK(ramp.vx_mm_s == 0.0f && ramp.vy_mm_s == 0.0f);
+
+    /* 5. accel <= 0 时关闭斜坡直通 */
+    in.rc_estop = 0U;
+    in.left_x = 0;
+    in.left_y = 660;
+    ChassisCommand_Build(&in, &out);
+    ChassisCommand_ApplyLinearRamp(&ramp, &out, 0.1f, 0.0f, 8000.0f);
+    CHECK(Near(out.vx_mm_s, BOARD_CHASSIS_MAX_LINEAR_MM_S, 0.01f));
+}
+
 int main(void)
 {
     TestFoldYaw();
@@ -651,6 +701,7 @@ int main(void)
     TestLinkedDrive();
     TestInactiveOrUnsafeMatrix();
     TestStickMappingDeadbandAndSaturation();
+    TestLinearRamp();
     TestModeSelectionFollowManualAndSpin();
     TestSpinLatchHysteresis();
     TestUnifiedVehicleModeOwnership();

@@ -11,6 +11,8 @@
 #include "Minipc.h"
 #include "stm32h7xx_hal.h"
 #include <math.h>
+#include <stddef.h>
+#include <string.h>
 
 attitude_t *gimba_IMU_data; /* 保留板载 INS 反馈地址供视觉发包及现有接口兼容 */
 
@@ -68,6 +70,8 @@ volatile float g_gimbal_pitch_sine_amp_deg = 8.0f;
 volatile float g_gimbal_pitch_sine_freq_hz = 0.5f;
 
 Gimbal_PitchLock_Debug_t g_gimbal_pitch_dbg = {0};
+_Static_assert(offsetof(Gimbal_PitchLock_Debug_t, diag_tag) == 80 &&
+               sizeof(Gimbal_PitchLock_Debug_t) == 168, "Pitch tuner layout");
 
 /* Yaw 轴独立闭环调试开关与参数（默认 0 锁纯零力矩） */
 volatile uint8_t g_gimbal_yaw_lock_enable = 0U;
@@ -80,7 +84,7 @@ volatile float g_gimbal_yaw_coulomb_ff_nm = 0.09f;
 volatile float g_gimbal_yaw_viscous_ff = 0.0f;
 volatile float g_gimbal_yaw_fric_vel_th_ds = 8.0f;
 volatile uint8_t g_gimbal_yaw_settle_bleed_en = 1U;
-volatile float g_gimbal_yaw_enc_lock_kp = 15.0f;
+volatile float g_gimbal_yaw_enc_lock_kp = 45.0f;
 volatile float g_gimbal_yaw_enc_lock_kd = 2.0f;
 Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg = {0};
 volatile float yaw_motor_vel_deg_s = 0.0f; /* Live Watch：Yaw 电机反馈角速度 (°/s) */
@@ -475,7 +479,35 @@ static void Gimbal_UpdateSmallPitchLock(uint8_t enable_requested)
         g_gimbal_pitch_dbg.cmd_vel_rad_s = pitch_small_dm_motor->Control_Info.Velocity;
         g_gimbal_pitch_dbg.cmd_kd = pitch_small_dm_motor->Control_Info.KD;
         g_gimbal_pitch_dbg.cmd_torque_nm = pitch_small_dm_motor->Control_Info.Torque;
+        g_gimbal_pitch_dbg.angle_i_deg_s = pitch_small_dm_motor->angle_PID.Iout;
+        g_gimbal_pitch_dbg.speed_i_nm = pitch_small_dm_motor->speed_PID.Iout;
+        g_gimbal_pitch_dbg.motor_rx = pitch_small_dm_motor->Data.rx_count;
     }
+    Gimbal_PitchLock_Debug_t *dbg = &g_gimbal_pitch_dbg;
+    dbg->tick_ms = now_ms;
+    dbg->diag_tag = 0x50495431U; /* PIT1 */
+#if INS_USE_CH010
+    CH010_Sample_t raw;
+    if (CH010_ReadSample(&raw))
+    {
+        dbg->raw_pitch_deg = raw.angle.pitch;
+        dbg->raw_roll_deg = raw.angle.roll;
+        memcpy(dbg->raw_quat, raw.quat, sizeof(raw.quat));
+        memcpy(dbg->raw_accel_g, raw.accel_xyz, sizeof(raw.accel_xyz));
+        dbg->frames = raw.frame_count;
+        dbg->quat_frames = raw.quat_frames;
+        dbg->quat_changes = raw.quat_changes;
+        dbg->age_ms = raw.age_ms;
+        dbg->quat_age_ms = raw.quat_age_ms;
+        dbg->frame_has_quat = raw.frame_has_quat;
+        dbg->errors = raw.err_count;
+        dbg->payload_len = raw.payload_len;
+    }
+    else
+    {
+        dbg->frames = 0U;
+    }
+#endif
 }
 
 /**
@@ -534,12 +566,12 @@ static void Gimbal_UpdateYawLock(uint8_t enable_requested)
         /* Recheck at the consumer. Never apply a stale multi-turn position step. */
         const bool safe = gimbal_cmd_recv.gimbal_mode == GIMBAL_FREE_MODE &&
             HAL_GetTick() - yaw_dm_motor->Data.last_rx_ms <= 30U &&
-            isfinite(gimbal_cmd_recv.yaw) && fabsf(gimbal_cmd_recv.yaw - motor_pos) <= 0.10f;
-        float enc_target = safe ? gimbal_cmd_recv.yaw : motor_pos;
+            isfinite(gimbal_cmd_recv.yaw) && fabsf(gimbal_cmd_recv.yaw - motor_pos) <= 0.50f;
+        float enc_target = safe ? Gimbal_Clamp(gimbal_cmd_recv.yaw, motor_pos - 0.15f, motor_pos + 0.15f) : motor_pos;
         float enc_vel = (safe && isfinite(gimbal_cmd_recv.yaw_vel))
                             ? Gimbal_Clamp(gimbal_cmd_recv.yaw_vel, -FOLD_MAX_VEL_RAD_S, FOLD_MAX_VEL_RAD_S)
                             : 0.0f;
-        float lock_kp = safe ? Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 40.0f) : 0.0f;
+        float lock_kp = safe ? Gimbal_Clamp(g_gimbal_yaw_enc_lock_kp, 0.0f, 80.0f) : 0.0f;
         float lock_kd = Gimbal_Clamp(g_gimbal_yaw_enc_lock_kd, 0.0f, 5.0f);
         DM_Motor_Set_Speed_Only_Target(yaw_dm_motor, 0U, 0.0f);
         DM_Motor_Set_ClosedLoop_Enable(yaw_dm_motor, 0U);

@@ -82,8 +82,28 @@ typedef struct
     uint8_t raw_valid;             /* DR16 在线为 1；离线时 raw_ch 全 0 */
 } ChassisCommandOutput_t;
 
+typedef struct
+{
+    float vx_mm_s;
+    float vy_mm_s;
+} ChassisLinearRamp_t;
+
 /** @brief 生成安全优先的底盘指令；任一安全条件不满足则输出 ZERO_FORCE/失能。 */
 void ChassisCommand_Build(const ChassisCommandInputs_t *in, ChassisCommandOutput_t *out);
+
+/** @brief 清零平移加速度斜坡内部状态。 */
+void ChassisCommand_ResetLinearRamp(ChassisLinearRamp_t *state);
+
+/**
+ * @brief 对已使能的底盘平移指令 (vx, vy) 施加 2D 矢量加速度斜坡限制。
+ * @note 失能/急停/离线/ZERO_FORCE 时自动清零斜坡状态，不改动指令内容；
+ *       accel_mm_s2 或 decel_mm_s2 <= 0 表示该方向关闭斜坡直通。
+ */
+void ChassisCommand_ApplyLinearRamp(ChassisLinearRamp_t *state,
+                                    ChassisCommandOutput_t *cmd,
+                                    float dt_s,
+                                    float accel_mm_s2,
+                                    float decel_mm_s2);
 
 /** @brief 拨轮滞回状态更新；active=0 时立即清除请求。 */
 uint8_t ChassisCommand_UpdateSpinLatch(uint8_t latched, int16_t wheel, uint8_t active);

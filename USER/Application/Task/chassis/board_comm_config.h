@@ -27,7 +27,9 @@
 #define BOARD_BIG_PITCH_FEEDBACK_TIMEOUT_MS (30U)
 
 /* DR16 左摇杆 -> 底盘平移（云台系）。 */
-#define BOARD_CHASSIS_MAX_LINEAR_MM_S       (1000.0f)
+#define BOARD_CHASSIS_MAX_LINEAR_MM_S       (5000.0f)
+#define BOARD_CHASSIS_LINEAR_ACCEL_MM_S2    (3500.0f) /* 平移加速斜坡 (mm/s^2)，<=0 关闭 */
+#define BOARD_CHASSIS_LINEAR_DECEL_MM_S2    (8000.0f) /* 平移减速/反拉制动斜坡 (mm/s^2)，<=0 关闭 */
 #define BOARD_CHASSIS_STICK_DEADBAND        (50)
 #define BOARD_CHASSIS_STICK_FULL_SCALE      (660.0f)
 

@@ -75,6 +75,11 @@ typedef struct
     uint32_t last_rx_ms;
     uint16_t last_crc_calc;
     uint16_t last_crc_recv;
+    uint32_t quat_frames;
+    uint32_t quat_changes;
+    uint32_t last_quat_ms;
+    uint16_t payload_len;
+    bool frame_has_quat; /* 仅当前帧，区别于 data.has_quat 缓存标志 */
 } CH010_Info_t;
 
 typedef struct
@@ -90,6 +95,12 @@ typedef struct
     bool is_online;
     uint32_t frame_count;
     uint32_t age_ms;
+    uint32_t quat_frames;
+    uint32_t quat_changes;
+    uint32_t quat_age_ms;
+    uint32_t err_count;
+    uint16_t payload_len;
+    bool frame_has_quat;
 } CH010_Sample_t;
 
 /* BSP 专用 DMA 双缓冲（AXI_SRAM + 32 字节对齐），不作为上层业务数据接口 */

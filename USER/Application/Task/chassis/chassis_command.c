@@ -1,5 +1,7 @@
 #include "chassis_command.h"
 
+#include <math.h>
+
 #include "board_comm_config.h"
 #include "board_comm_protocol.h"
 
@@ -141,6 +143,85 @@ void ChassisCommand_Build(const ChassisCommandInputs_t *in, ChassisCommandOutput
     /* 只有云台/底盘反馈全部新鲜有效且机械联锁允许时，才把 ENABLE 置 1。 */
     result.enable = (in->yaw_valid && in->imu_valid && in->interlock_ok) ? 1U : 0U;
     *out = result;
+}
+
+void ChassisCommand_ResetLinearRamp(ChassisLinearRamp_t *state)
+{
+    if (state == 0)
+    {
+        return;
+    }
+    state->vx_mm_s = 0.0f;
+    state->vy_mm_s = 0.0f;
+}
+
+void ChassisCommand_ApplyLinearRamp(ChassisLinearRamp_t *state,
+                                    ChassisCommandOutput_t *cmd,
+                                    float dt_s,
+                                    float accel_mm_s2,
+                                    float decel_mm_s2)
+{
+    if (state == 0 || cmd == 0)
+    {
+        return;
+    }
+
+    if (!cmd->enable || cmd->estop || !cmd->rc_online ||
+        cmd->mode == BOARD_CHASSIS_MODE_ZERO_FORCE)
+    {
+        ChassisCommand_ResetLinearRamp(state);
+        return;
+    }
+
+    if (!isfinite(state->vx_mm_s) || !isfinite(state->vy_mm_s))
+    {
+        ChassisCommand_ResetLinearRamp(state);
+    }
+
+    const float target_vx = isfinite(cmd->vx_mm_s) ? cmd->vx_mm_s : 0.0f;
+    const float target_vy = isfinite(cmd->vy_mm_s) ? cmd->vy_mm_s : 0.0f;
+
+    if (!isfinite(dt_s) || dt_s <= 0.0f)
+    {
+        cmd->vx_mm_s = state->vx_mm_s;
+        cmd->vy_mm_s = state->vy_mm_s;
+        return;
+    }
+
+    const float cur_mag_sq = state->vx_mm_s * state->vx_mm_s + state->vy_mm_s * state->vy_mm_s;
+    const float tgt_mag_sq = target_vx * target_vx + target_vy * target_vy;
+    const float dot = state->vx_mm_s * target_vx + state->vy_mm_s * target_vy;
+    const uint8_t is_decel = (tgt_mag_sq < cur_mag_sq) || (dot < 0.0f);
+    const float rate = is_decel ? decel_mm_s2 : accel_mm_s2;
+
+    if (!isfinite(rate) || rate <= 0.0f)
+    {
+        state->vx_mm_s = target_vx;
+        state->vy_mm_s = target_vy;
+        cmd->vx_mm_s = target_vx;
+        cmd->vy_mm_s = target_vy;
+        return;
+    }
+
+    const float dvx = target_vx - state->vx_mm_s;
+    const float dvy = target_vy - state->vy_mm_s;
+    const float dist = sqrtf(dvx * dvx + dvy * dvy);
+    const float max_step = rate * dt_s;
+
+    if (dist <= max_step || dist <= 1e-6f)
+    {
+        state->vx_mm_s = target_vx;
+        state->vy_mm_s = target_vy;
+    }
+    else
+    {
+        const float scale = max_step / dist;
+        state->vx_mm_s += dvx * scale;
+        state->vy_mm_s += dvy * scale;
+    }
+
+    cmd->vx_mm_s = state->vx_mm_s;
+    cmd->vy_mm_s = state->vy_mm_s;
 }
 
 uint8_t ChassisCommand_UpdateSpinLatch(uint8_t latched, int16_t wheel, uint8_t active)

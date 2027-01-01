@@ -225,7 +225,17 @@
       <div class="sidebar-body">
         <div id="elfWarn" class="elf-warn"></div>
         <div class="hint">
-          安全说明：摩擦轮实机转动仍受固件 <code>DR16</code> 联锁控制（左上挡且大 Pitch 展开停稳，或 <code>SHOOT_ON</code>）。本工具实时修改目标转速/斜坡/PID/前馈；右轮反馈与输出已自动取反，与左轮同向叠图对比。
+          实机由遥控器启停，保留展开和反馈联锁。测试前清空弹丸，确认固件与 ELF 匹配。右轮反馈与输出已取反，方便同向对比。
+        </div>
+        <div class="card">
+          <div class="card-title">空载选轮 <b id="wheelActual">等待读回</b></div>
+          <div id="wheelButtons" style="display:flex;gap:6px">
+            <button data-wheel="0" disabled>双轮</button>
+            <button data-wheel="1" disabled>仅左轮</button>
+            <button data-wheel="2" disabled>仅右轮</button>
+          </div>
+          <div class="hint" id="wheelHint">关闭摩擦轮并等待双轮停稳后再选择。</div>
+          <div id="wheelError" role="alert" style="color:#fca5a5"></div>
         </div>
         <div class="card">
           <div class="card-title">
@@ -549,8 +559,45 @@ function renderParams() {
   }
 }
 
+let wheelPending = false;
+function updateWheelUI(st) {
+  const ms = st.status || {};
+  const names = ['双轮', '仅左轮', '仅右轮'];
+  const known = st.connected && [0,1,2].includes(ms.fricWheel) &&
+    (st.mockMode || !(st.missingSymbols || []).some(s => s.startsWith('g_friction_test_wheel')));
+  const stopped = ms.fricStopped === 1 && !ms.fricLStopFlag && !ms.fricRStopFlag;
+  document.getElementById('wheelActual').textContent = known ? names[ms.fricWheel] : '未确认';
+  for (const btn of document.querySelectorAll('#wheelButtons button')) {
+    const selected = known && Number(btn.dataset.wheel) === ms.fricWheel;
+    btn.classList.toggle('active', selected);
+    btn.disabled = !known || !stopped || wheelPending || selected;
+  }
+  document.getElementById('wheelHint').textContent = !known ? '请连接并加载支持选轮的固件 ELF。'
+    : wheelPending ? '正在等待固件确认…'
+    : (stopped ? '停稳后可选轮。' : st.mockMode ? '请归零并等待停稳。' : '请用遥控器关闭摩擦轮并等待停稳。')
+      + (ms.fricWheel ? '单轮模式已禁用拨盘，双轮就绪灯保持熄灭。' : '选轮不会启动电机。');
+}
+document.getElementById('wheelButtons').onclick = async event => {
+  const btn = event.target.closest('button[data-wheel]');
+  if (!btn || btn.disabled || wheelPending) return;
+  const error = document.getElementById('wheelError');
+  error.textContent = '';
+  wheelPending = true;
+  updateWheelUI(appState);
+  try {
+    const result = await api('/api/friction/wheel', { wheel: Number(btn.dataset.wheel) });
+    appState.status.fricWheel = result.wheel;
+  } catch (e) {
+    error.textContent = e.message;
+  } finally {
+    wheelPending = false;
+    updateWheelUI(appState);
+  }
+};
+
 function updateUIState(st) {
   appState = st;
+  updateWheelUI(st);
   document.getElementById('dotConn').className = 'dot ' + (st.connected ? 'ok' : '');
   document.getElementById('lblConn').textContent = st.mockMode ? '演示模式' : (st.connected ? '已连接' : '未连接');
   document.getElementById('btnConnect').textContent = st.connected && !st.mockMode ? '断开' : '连接';

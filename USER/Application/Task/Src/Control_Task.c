@@ -41,8 +41,11 @@ volatile uint8_t g_vt03_autoaim_toggle_mode = 1U; /* 0 hold, 1 toggle */
 volatile uint8_t g_vision_autofire_enable = 1U;   /* 1: 自瞄+按住扳机时由上位机 mode==2 控火(短脉冲单发/持续连发); 0: 退回手动扳机 */
 volatile uint8_t g_vision_single_only = 0U;       /* 1: 自瞄仅响应 mode 1->2 上升沿纯单发(不自动转连发); 0: 持续 mode==2 超阈值转连发 */
 volatile uint32_t g_vt03_trigger_burst_hold_ms = VT03_TRIGGER_BURST_HOLD_MS; /* 点按单发 / 长按(或持续 mode==2)连发切换阈值 (ms) */
-volatile uint8_t g_autoaim_lock_chassis = 1U;     /* 1: 自瞄时底盘完全锁死 (NO_FOLLOW + 零速，屏蔽平移与小陀螺); 0: 恢复跟随/平移/小陀螺 */
-volatile uint8_t g_follow_lock_chassis = 1U;      /* 1: S 档 FOLLOW 模式下底盘原地锁死 (NO_FOLLOW + 零速，保留拨轮小陀螺); 0: 恢复正常跟随与平移 */
+volatile uint8_t g_autoaim_lock_chassis = 0U;     /* 1: 自瞄时底盘原地锁死 (NO_FOLLOW + 零速，屏蔽平移与小陀螺); 0: 恢复跟随/平移/小陀螺 */
+volatile uint8_t g_follow_lock_chassis = 0U;      /* 1: S 档 FOLLOW 原地锁死底盘(默认，保留拨轮小陀螺); 0: S 档 FOLLOW 正常底盘跟随与平移 */
+volatile float g_chassis_linear_accel_mm_s2 = BOARD_CHASSIS_LINEAR_ACCEL_MM_S2; /* 底盘平移加速斜坡 (mm/s^2)，调试器可实时调参，<=0 关闭 */
+volatile float g_chassis_linear_decel_mm_s2 = BOARD_CHASSIS_LINEAR_DECEL_MM_S2; /* 底盘平移减速斜坡 (mm/s^2)，调试器可实时调参，<=0 关闭 */
+static ChassisLinearRamp_t s_chassis_linear_ramp = {0};
 volatile uint8_t g_vt03_friction_enabled, g_vt03_autoaim_enabled;
 volatile uint8_t g_vt03_trigger_pressed, g_vt03_spin_enabled;
 static RemoteState s_remote;
@@ -74,7 +77,7 @@ typedef enum
 } DR16_Ctrl_State_e;
 
 /* VT03 摇杆满杆云台角速度（保留原 Watch 变量名）。 */
-volatile float g_dr16_yaw_rate_deg_s = 130.0f;
+volatile float g_dr16_yaw_rate_deg_s = 160.0f;
 volatile float g_dr16_pitch_rate_deg_s = 80.0f;
 volatile float g_dr16_yaw_acc_lpf_alpha = 0.35f; /* Yaw 指令加速度一阶低通系数 (200Hz 下 0.35 约 17Hz 截止) */
 volatile DR16_Ctrl_State_e g_dr16_ctrl_state = DR16_CTRL_OFFLINE;
@@ -352,6 +355,9 @@ static void VisionAimTracker_Update(void)
 #include "fold_yaw.h"
 static FoldYaw s_fold_yaw;
 static RemoteFireTrigger s_fire_trigger;
+static bool s_s_fold_yaw_locked = false;
+static bool s_s_fold_yaw_aligned = false;
+static float s_s_fold_yaw_lock_pos = 0.0f;
 
 static float s_dr16_prev_yaw_vel_rad_s = 0.0f;
 static float s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
@@ -474,6 +480,9 @@ static void DR16_SetZeroForceOutputs(uint8_t rc_estop, DR16_Ctrl_State_e state)
     s_dr16_prev_yaw_vel_rad_s = 0.0f;
     s_dr16_yaw_acc_lpf_rad_s2 = 0.0f;
     s_fold_yaw = (FoldYaw){0};
+    s_s_fold_yaw_locked = false;
+    s_s_fold_yaw_aligned = false;
+    s_s_fold_yaw_lock_pos = 0.0f;
     RemoteFireReset(&s_fire_trigger);
     s_dr16_yaw_lock_captured = 0U;
     g_dr16_ctrl_state = state;
@@ -527,7 +536,13 @@ static void VT03_ControlSet(void)
         s_dr16_yaw_boot_captured = 1U;
         g_dr16_yaw_boot_enc_rad = yaw_pos;
     }
-    if (s_remote.mode != RC_FOLD) s_fold_yaw = (FoldYaw){0};
+    if (s_remote.mode != RC_FOLD)
+    {
+        s_fold_yaw = (FoldYaw){0};
+        s_s_fold_yaw_locked = false;
+        s_s_fold_yaw_aligned = false;
+        s_s_fold_yaw_lock_pos = 0.0f;
+    }
 
     shoot_cmd_send.bullet_speed = (Bullet_Speed_e)25;
     shoot_cmd_send.shoot_mode = SHOOT_OFF;
@@ -698,20 +713,82 @@ static void VT03_ControlSet(void)
         /* 展开到折叠及折叠后，小 Pitch 始终保持 IMU 目标角 0°（水平），屏蔽 ch1 微调 */
         gimbal_cmd_send.pitch = 0.0f;
 
-        const bool tracking = FoldYawStep(&s_fold_yaw, s_dr16_yaw_boot_enc_rad,
-            yaw_pos, yaw_speed, yaw_enc_ok && big_pos_ok && s_dr16_yaw_boot_captured,
-            yaw_free_to_move, GIMBAL_YAW_P_MAX, GIMBAL_YAW_FOLD_ALIGN_TOL_RAD, now_ms);
-        const gimbal_mode_e fold_yaw_mode = tracking ? GIMBAL_FREE_MODE : GIMBAL_YAW_DAMP;
-        gimbal_cmd_send.yaw = tracking ? s_fold_yaw.ref : 0.0f;
+        const bool s_fold_mode = s_remote.fold_from_run;
+        gimbal_mode_e fold_yaw_mode = GIMBAL_YAW_DAMP;
+        bool fold_yaw_aligned = false;
+        bool fold_yaw_fault = false;
+        if (s_fold_mode)
+        {
+            /* S 档折叠：Yaw 回中后锁死编码器目标，不因底盘机动微扰掉入纯阻尼态；若异常无法回中亦原地锁死 Yaw */
+            if (!s_s_fold_yaw_locked)
+            {
+                const bool tracking = FoldYawStep(&s_fold_yaw, s_dr16_yaw_boot_enc_rad,
+                    yaw_pos, yaw_speed, yaw_enc_ok && big_pos_ok && s_dr16_yaw_boot_captured,
+                    yaw_free_to_move, GIMBAL_YAW_P_MAX, GIMBAL_YAW_FOLD_ALIGN_TOL_RAD, now_ms);
+                if (tracking && s_fold_yaw.aligned)
+                {
+                    s_s_fold_yaw_locked = true;
+                    s_s_fold_yaw_aligned = true;
+                    s_s_fold_yaw_lock_pos = s_fold_yaw.home;
+                }
+                else if (!tracking && yaw_enc_ok)
+                {
+                    s_s_fold_yaw_locked = true;
+                    s_s_fold_yaw_aligned = false;
+                    s_s_fold_yaw_lock_pos = yaw_pos;
+                }
+                else if (tracking)
+                {
+                    fold_yaw_mode = GIMBAL_FREE_MODE;
+                    gimbal_cmd_send.yaw = s_fold_yaw.ref;
+                    gimbal_cmd_send.yaw_vel = s_fold_yaw.vel;
+                    fold_yaw_aligned = s_fold_yaw.aligned;
+                    fold_yaw_fault = s_fold_yaw.fault;
+                }
+                else
+                {
+                    gimbal_cmd_send.yaw = 0.0f;
+                    gimbal_cmd_send.yaw_vel = 0.0f;
+                    fold_yaw_fault = s_fold_yaw.fault;
+                }
+            }
+            if (s_s_fold_yaw_locked)
+            {
+                if (yaw_enc_ok)
+                {
+                    fold_yaw_mode = GIMBAL_FREE_MODE;
+                    gimbal_cmd_send.yaw = s_s_fold_yaw_lock_pos;
+                    gimbal_cmd_send.yaw_vel = 0.0f;
+                }
+                else
+                {
+                    fold_yaw_mode = GIMBAL_YAW_DAMP;
+                    gimbal_cmd_send.yaw = 0.0f;
+                    gimbal_cmd_send.yaw_vel = 0.0f;
+                }
+                fold_yaw_aligned = s_s_fold_yaw_aligned;
+                fold_yaw_fault = s_s_fold_yaw_aligned ? false : s_fold_yaw.fault;
+            }
+        }
+        else
+        {
+            const bool tracking = FoldYawStep(&s_fold_yaw, s_dr16_yaw_boot_enc_rad,
+                yaw_pos, yaw_speed, yaw_enc_ok && big_pos_ok && s_dr16_yaw_boot_captured,
+                yaw_free_to_move, GIMBAL_YAW_P_MAX, GIMBAL_YAW_FOLD_ALIGN_TOL_RAD, now_ms);
+            fold_yaw_mode = tracking ? GIMBAL_FREE_MODE : GIMBAL_YAW_DAMP;
+            gimbal_cmd_send.yaw = tracking ? s_fold_yaw.ref : 0.0f;
+            gimbal_cmd_send.yaw_vel = tracking ? s_fold_yaw.vel : 0.0f;
+            fold_yaw_aligned = s_fold_yaw.aligned;
+            fold_yaw_fault = s_fold_yaw.fault;
+        }
 
-        gimbal_cmd_send.yaw_vel = tracking ? s_fold_yaw.vel : 0.0f;
         gimbal_cmd_send.yaw_acc = 0.0f;
         gimbal_cmd_send.pitch_vel = 0.0f;
         gimbal_cmd_send.pitch_acc = 0.0f;
         gimbal_cmd_send.gimbal_mode = fold_yaw_mode;
-        g_dr16_fold_block_mask = (uint8_t)((!s_fold_yaw.aligned ? 1U : 0U) |
+        g_dr16_fold_block_mask = (uint8_t)((!fold_yaw_aligned ? 1U : 0U) |
             (!big_pos_ok ? 2U : 0U) | (!friction_stopped ? 4U : 0U) |
-            (!yaw_enc_ok ? 8U : 0U) | (s_fold_yaw.fault ? 16U : 0U));
+            (!yaw_enc_ok ? 8U : 0U) | (fold_yaw_fault ? 16U : 0U));
         gimbal_cmd_send.big_pitch_state = (g_dr16_fold_block_mask == 0U)
                                               ? GIMBAL_BIG_PITCH_FOLD
                                               : GIMBAL_BIG_PITCH_HOLD;
@@ -1333,10 +1410,12 @@ static void BoardComm_UpdateDriveCommand(void)
          (vehicle_mode == VEHICLE_MODE_GIMBAL_FRICTION_DEPLOY));
     const bool linked = (g_vehicle_control_owner == VEHICLE_OWNER_LINKED);
     const bool gimbal_ready = (linked || body_debug) && rc_online && gimbal_enabled;
+    const bool s_fold_drive = body_debug && (s_remote.mode == RC_FOLD) && s_remote.fold_from_run;
     const bool folded = big_pos_ok && g_dr16_fold_block_mask == 0U &&
         pitch_big_dm_motor->Data.Position <= GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD &&
         fabsf(pitch_big_dm_motor->Data.Velocity) <= 0.20f;
-    const bool interlock_ok = body_debug ? folded : yaw_unfolded;
+    /* S 档折叠下不再依赖大 Pitch 位置/速度放行底盘，N 档折叠保留原有到位联锁。 */
+    const bool interlock_ok = s_fold_drive ? true : (body_debug ? folded : yaw_unfolded);
 
     float yaw_offset_rad = 0.0f;
     float yaw_rel_speed_rad_s = 0.0f;
@@ -1389,8 +1468,40 @@ static void BoardComm_UpdateDriveCommand(void)
     }
 
     ChassisCommand_Build(&in, &out);
+    static uint32_t s_ramp_last_ms = 0U;
+    static bool s_ramp_has_tick = false;
+    float ramp_dt_s = 0.005f;
+    if (s_ramp_has_tick)
+    {
+        const uint32_t delta_ms = (uint32_t)(now_ms - s_ramp_last_ms);
+        if (delta_ms > 0U)
+        {
+            ramp_dt_s = (float)delta_ms * 0.001f;
+            if (ramp_dt_s > 0.05f)
+            {
+                ramp_dt_s = 0.05f;
+            }
+        }
+        else
+        {
+            ramp_dt_s = 0.0f;
+        }
+    }
+    s_ramp_last_ms = now_ms;
+    s_ramp_has_tick = true;
+    if (in.chassis_lock != 0U)
+    {
+        ChassisCommand_ResetLinearRamp(&s_chassis_linear_ramp);
+    }
+    else
+    {
+        ChassisCommand_ApplyLinearRamp(&s_chassis_linear_ramp, &out, ramp_dt_s,
+                                       g_chassis_linear_accel_mm_s2,
+                                       g_chassis_linear_decel_mm_s2);
+    }
     BoardComm_SendCommand(&out);
 #else
+    ChassisCommand_ResetLinearRamp(&s_chassis_linear_ramp);
     g_vt03_spin_enabled = 0U;
     g_vehicle_control_mode = VEHICLE_MODE_OFFLINE;
     g_vehicle_control_owner = VEHICLE_OWNER_NONE;

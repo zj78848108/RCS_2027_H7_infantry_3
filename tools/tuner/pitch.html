@@ -120,12 +120,13 @@
   }
   @keyframes fadeout { 0%{opacity:1} 70%{opacity:1} 100%{opacity:0} }
   .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; }
-  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; }
   .scope-toolbar {
     display: flex; align-items: center; gap: 8px; padding: 8px 12px;
     background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
   }
   .channels-bar {
+    max-height: 108px; overflow-y: auto; flex-shrink: 0;
     display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 12px;
     background: #131a24; border-bottom: 1px solid var(--border); font-size: 12px;
   }
@@ -251,6 +252,11 @@
         <button class="preset-btn active" data-preset="pitch_angle">Pitch角度</button>
         <button class="preset-btn" data-preset="pitch_speed">Pitch速度</button>
         <button class="preset-btn" data-preset="pitch_torque">Pitch力矩</button>
+        <button class="preset-btn" data-preset="relative" title="各自减去清空后首个有效值，保留原轴方向">相对角度</button>
+        <button class="preset-btn" data-preset="integral">双环积分</button>
+        <button class="preset-btn" data-preset="quat">四元数</button>
+        <button class="preset-btn" data-preset="frames" title="相邻两次采样间的计数增量">收帧增量</button>
+        <button class="preset-btn" data-preset="accel">加速度</button>
         <span class="sep">|</span>
         <button id="btnPause">暂停</button>
         <button id="btnClearPlot">清空</button>
@@ -280,6 +286,7 @@
         <div class="spacer"></div>
         <button id="btnExportCsv">导出 CSV</button>
       </div>
+      <div id="diagStatus" style="padding:6px 12px;font-size:12px;color:var(--muted);background:#101721">等待 Pitch 诊断数据</div>
       <div id="channelsBar" class="channels-bar"></div>
       <div class="canvas-wrap">
         <canvas id="scope"></canvas>
@@ -314,11 +321,28 @@ const CHANNELS = [
   { key: 'p_speed_pid_nm',     label: 'p_spd_pid',   color: '#67e8f9', group: 'pitch_torque' },
   { key: 'p_grav_ff_nm',       label: 'p_grav_ff',   color: '#86efac', group: 'pitch_torque' },
   { key: 'p_vel_ff_deg_s',     label: 'p_vel_ff',    color: '#fcd34d', group: 'pitch_torque' },
+  ...[
+    ['p_motor_deg','编码器 °'], ['ch_pitch_deg','原始 Pitch °'], ['ch_roll_deg','原始 Roll °'],
+    ['p_delta_deg','ΔIMU °'], ['p_motor_delta_deg','Δ编码器 °'], ['ch_pitch_delta_deg','Δ原始 Pitch °'],
+    ['p_angle_i_deg_s','角度 I °/s'], ['p_speed_i_nm','速度 I Nm'],
+    ...[...'wxyz'].map(k => ['ch_q'+k, 'q'+k, 7]),
+    ['ch_ax_g','Ax g'], ['ch_ay_g','Ay g'], ['ch_az_g','Az g'],
+    ['ch_frame_delta','有效帧 Δ',0], ['ch_quat_delta','含四元数 Δ',0], ['ch_change_delta','数值变化 Δ',0],
+    ['ch_frames','有效帧',0], ['ch_quat_frames','含四元数帧',0], ['ch_quat_changes','四元数变更',0],
+    ['ch_has_quat','本帧含四元数',0], ['ch_age_ms','帧龄 ms',0], ['ch_quat_age_ms','四元数帧龄 ms',0],
+    ['ch_errors','解析错误',0], ['ch_payload_len','载荷 B',0], ['p_motor_rx','电机帧',0],
+    ['p_imu_fresh','IMU 新鲜',0], ['p_lock_active','闭环',0], ['p_tick_ms','MCU ms',0],
+  ].map(([key,label,digits=5],i) => ({key,label,digits,color:['#67e8f9','#fcd34d','#c4b5fd','#86efac','#fca5a5'][i%5]})),
 ];
 const PRESETS = {
   pitch_angle:  ['p_target_deg', 'p_measure_deg', 'p_err_deg'],
   pitch_speed:  ['p_speed_ref_deg_s', 'p_speed_filt_deg_s', 'p_speed_err_deg_s', 'p_cmd_torque_nm'],
   pitch_torque: ['p_cmd_torque_nm', 'p_speed_pid_nm', 'p_grav_ff_nm', 'p_vel_ff_deg_s'],
+  relative: ['p_delta_deg','p_motor_delta_deg','ch_pitch_delta_deg'],
+  integral: ['p_angle_i_deg_s','p_speed_i_nm'],
+  quat: ['ch_qw','ch_qx','ch_qy','ch_qz'],
+  frames: ['ch_frame_delta','ch_quat_delta','ch_change_delta'],
+  accel: ['ch_ax_g','ch_ay_g','ch_az_g'],
 };
 const SNAP_COLORS = ['rgba(245,158,11,0.5)','rgba(168,85,247,0.5)','rgba(6,182,212,0.5)','rgba(16,185,129,0.5)'];
 const DR16_NAMES = ['离线','急停','互锁','保护锁姿','手动折叠','手动展开','视觉自瞄'];
@@ -330,6 +354,26 @@ let samples = [];
 let snapshots = [];
 let paused = false;
 let lastSample = null;
+let origins = {};
+function addPitchDiagnostics(s, prev) {
+  if (prev && (s.p_tick_ms < prev.p_tick_ms || s.t - prev.t > 1000)) {
+    origins = {};
+    prev = null;
+  }
+  for (const [key,delta] of [['p_measure_deg','p_delta_deg'],['p_motor_deg','p_motor_delta_deg'],['ch_pitch_deg','ch_pitch_delta_deg']]) {
+    if (!Number.isFinite(s[key]) || (key === 'p_measure_deg' && !s.p_imu_fresh) ||
+        (key === 'p_motor_deg' && s.p_motor_rx === 0)) continue;
+    origins[key] ??= s[key];
+    s[delta] = s[key] - origins[key];
+  }
+  for (const [key,delta] of [['ch_frames','ch_frame_delta'],['ch_quat_frames','ch_quat_delta'],['ch_quat_changes','ch_change_delta']]) {
+    if (Number.isFinite(s[key]) && Number.isFinite(prev?.[key]) && s[key] >= prev[key])
+      s[delta] = s[key] - prev[key];
+  }
+}
+function channelValue(ch, value) {
+  return Number.isFinite(value) ? value.toFixed(ch.digits ?? 5) : '—';
+}
 let cursors = [null, null];
 let activeCursorMode = null;
 let draggingCursorIdx = null;
@@ -400,7 +444,8 @@ function stepAngle(delta) {
 function renderChannelsBar() {
   const bar = document.getElementById('channelsBar');
   bar.innerHTML = '';
-  for (const ch of CHANNELS) {
+  bar.scrollTop = 0;
+  for (const ch of [...CHANNELS].sort((a,b) => Number(enabledChannels.has(b.key)) - Number(enabledChannels.has(a.key)))) {
     const label = document.createElement('label');
     label.className = 'ch-item';
     const chk = document.createElement('input');
@@ -411,7 +456,8 @@ function renderChannelsBar() {
     sw.className = 'ch-swatch'; sw.style.background = ch.color;
     const nm = document.createElement('span'); nm.textContent = ch.label;
     const val = document.createElement('span');
-    val.className = 'ch-val'; val.id = 'chv_' + ch.key; val.textContent = '-';
+    val.className = 'ch-val'; val.id = 'chv_' + ch.key; val.textContent = channelValue(ch,lastSample?.[ch.key]);
+    label.title = ch.key;
     label.append(chk, sw, nm, val);
     bar.appendChild(label);
   }
@@ -559,7 +605,7 @@ function updateUIState(st) {
 function getCanvasLayout() {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
-  return { dpr, w, h, padL: 54, padR: 14, padT: 14, padB: 24 };
+  return { dpr, w, h, padL: 82, padR: 14, padT: 14, padB: 24 };
 }
 function xToTime(x, layout, tMin, winSec) {
   const pw = layout.w - layout.padL - layout.padR;
@@ -623,7 +669,7 @@ function drawScope() {
     const y = padT + (ph * i) / 6;
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
     const v = yMax - ((yMax - yMin) * i) / 6;
-    ctx.fillText(v.toFixed(2), 4, y + 4);
+    ctx.fillText(v.toFixed(yMax-yMin < 0.1 ? 6 : yMax-yMin > 100 ? 0 : 3), 4, y + 4);
   }
   for (let i = 0; i <= 5; i++) {
     const x = padL + (pw * i) / 5;
@@ -645,7 +691,7 @@ function drawScope() {
       ctx.beginPath(); let started = false;
       for (const s of snap.samples) {
         if (s.t < tMin) continue;
-        const v = s[ch.key]; if (!Number.isFinite(v)) continue;
+        const v = s[ch.key]; if (!Number.isFinite(v)) { started = false; continue; }
         const x = timeToX(s.t, layout, tMin, winSec);
         const y = valToY(v, yMin, yMax, layout);
         if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
@@ -660,7 +706,7 @@ function drawScope() {
     ctx.beginPath(); let started = false;
     for (const s of samples) {
       if (s.t < tMin) continue;
-      const v = s[ch.key]; if (!Number.isFinite(v)) continue;
+      const v = s[ch.key]; if (!Number.isFinite(v)) { started = false; continue; }
         const x = timeToX(s.t, layout, tMin, winSec);
         const y = valToY(v, yMin, yMax, layout);
         if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
@@ -702,12 +748,13 @@ function drawScope() {
       let ly = padT + 14;
       const visChannels = CHANNELS.filter(c => enabledChannels.has(c.key));
       ctx.fillStyle = 'rgba(15,20,28,0.88)';
-      ctx.fillRect(hoverX + 8, padT + 2, 165, visChannels.length * 15 + 10);
+      const tipX = hoverX + 218 < w ? hoverX + 8 : Math.max(0,hoverX - 218);
+      ctx.fillRect(tipX, padT + 2, 210, visChannels.length * 15 + 10);
       ctx.font = '11px Consolas, monospace';
       for (const ch of visChannels) {
         ctx.fillStyle = ch.color;
         const v = nearest[ch.key];
-        ctx.fillText(`${ch.label}: ${Number.isFinite(v) ? v.toFixed(3) : '-'}`, hoverX + 14, ly);
+        ctx.fillText(`${ch.label}: ${channelValue(ch,v)}`, tipX + 6, ly);
         ly += 15;
       }
     }
@@ -736,7 +783,7 @@ function updateCursorStats(cursorSamples, layout, tMin, winSec) {
     if (s0 && s1) {
       for (const ch of CHANNELS.filter(c => enabledChannels.has(c.key))) {
         const v0 = s0[ch.key], v1 = s1[ch.key];
-        if (Number.isFinite(v0) && Number.isFinite(v1)) parts.push(`Δ${ch.label}: ${(v1 - v0).toFixed(3)}`);
+        if (Number.isFinite(v0) && Number.isFinite(v1)) parts.push(`Δ${ch.label}: ${channelValue(ch,v1-v0)}`);
       }
     }
   }
@@ -813,7 +860,7 @@ document.getElementById('btnPause').onclick = () => {
   document.getElementById('btnPause').textContent = paused ? '恢复' : '暂停';
   document.getElementById('btnPause').className = paused ? 'active' : '';
 };
-document.getElementById('btnClearPlot').onclick = () => { samples = []; snapshots = []; };
+document.getElementById('btnClearPlot').onclick = () => { samples = []; snapshots = []; origins = {}; };
 document.getElementById('sampleRateSel').onchange = e => {
   api('/api/sample_rate', { ms: Number(e.target.value) }).catch(err => appendLog(err.message));
 };
@@ -909,18 +956,24 @@ es.addEventListener('state', e => updateUIState(JSON.parse(e.data)));
 es.addEventListener('log', e => appendLog(JSON.parse(e.data).line));
 es.addEventListener('sample', e => {
   const s = JSON.parse(e.data);
+  document.getElementById('diagStatus').textContent = !Number.isFinite(s.p_tick_ms)
+    ? '基础通道可用，扩展诊断需要新版固件和匹配的 ELF。'
+    : !s.ch_frames ? '未收到 CH010 有效帧'
+    : 'CH010 · 有效帧 ' + s.ch_frames + ' · 含四元数 ' + s.ch_quat_frames + ' · 数值变化 ' + s.ch_quat_changes
+      + ' · 帧龄 ' + s.ch_age_ms + ' ms · 错误 ' + s.ch_errors
+      + (s.ch_has_quat ? '' : ' · 本帧无四元数') + (s.p_imu_fresh ? '' : ' · IMU 已过期');
   lastSample = s;
   document.getElementById('dotImu').className = 'dot ' + (s.imu_fresh || s.p_imu_fresh ? 'ok' : 'err');
+  if (paused) return;
+  addPitchDiagnostics(s, samples.at(-1));
   for (const ch of CHANNELS) {
     const el = document.getElementById('chv_' + ch.key);
-    if (el && Number.isFinite(s[ch.key])) el.textContent = s[ch.key].toFixed(2);
+    if (el) el.textContent = channelValue(ch,s[ch.key]);
   }
-  if (!paused) {
-    samples.push(s);
-    const winSec = Number(document.getElementById('timeWindow').value || 10);
-    const cutoff = Date.now() - (winSec + 15) * 1000;
-    while (samples.length > 0 && samples[0].t < cutoff) samples.shift();
-  }
+  samples.push(s);
+  const winSec = Number(document.getElementById('timeWindow').value || 10);
+  const cutoff = Date.now() - (winSec + 15) * 1000;
+  while (samples.length > 0 && samples[0].t < cutoff) samples.shift();
 });
 
 requestAnimationFrame(drawScope);

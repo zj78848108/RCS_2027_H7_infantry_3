@@ -390,11 +390,11 @@ void TestZeroCommandKeepsLastSteerTargets()
 void TestForwardSpeedLimit()
 {
     Fixture fixture;
-    ctrl.chassis.speedx = 4000.f;
+    ctrl.chassis.speedx = 8000.f;
     ctrl.chassis.Update();
     for (unsigned int i = 0; i < 4; ++i) {
-        CHECK(std::abs(fixture.motors[i].setspeed - DriveSign(i) * 3800) <= 1);
-        CHECK(std::abs(fixture.motors[i].setspeed) <= 3800);
+        CHECK(std::abs(fixture.motors[i].setspeed - DriveSign(i) * 9000) <= 1);
+        CHECK(std::abs(fixture.motors[i].setspeed) <= 9000);
     }
 }
 

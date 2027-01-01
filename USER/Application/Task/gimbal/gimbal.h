@@ -139,6 +139,13 @@ typedef struct
     uint8_t imu_fresh;
     uint8_t at_min_limit;
     uint8_t at_max_limit;
+    /* 保留前 80 字节布局。下列字段仅供上位机观测，按 32 位字读取。 */
+    uint32_t diag_tag;
+    float angle_i_deg_s, speed_i_nm;
+    float raw_pitch_deg, raw_roll_deg;
+    float raw_quat[4], raw_accel_g[3];
+    uint32_t frames, quat_frames, quat_changes, age_ms, quat_age_ms;
+    uint32_t frame_has_quat, errors, payload_len, motor_rx, tick_ms;
 } Gimbal_PitchLock_Debug_t;
 
 /* 大 Pitch 电机（机构折叠臂，下端带机械限位）：与摩擦轮同走 CAN2 */
@@ -149,8 +156,8 @@ typedef struct
 #define GIMBAL_PITCH_BIG_V_MAX          4.0f     /* rad/s (与大 Pitch 上位机 VMAX=4 一致) */
 #define GIMBAL_PITCH_BIG_T_MAX          10.0f    /* N*m (与大 Pitch 上位机 TMAX=10 一致) */
 #define GIMBAL_PITCH_BIG_SOFT_MIN_RAD     (-0.10f) /* 大 Pitch 编码器/MIT 软下限保护 (rad，允许零点偏负时顺利落入卸力区) */
-#define GIMBAL_PITCH_BIG_MIN_RAD          (-0.04f) /* 折叠规划目标下限 (rad，略低于 -0.02 卸力阈值，确保可靠触发坐底卸力) */
-#define GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD (-0.02f) /* 折叠到位进入柔和泄力坐底阈值 (rad) */
+#define GIMBAL_PITCH_BIG_MIN_RAD          (0.00f)  /* 折叠规划目标下限 (rad，略低于 +0.02 卸力阈值，确保可靠触发坐底卸力) */
+#define GIMBAL_PITCH_BIG_UNLOAD_ENTER_RAD (0.02f)  /* 折叠到位进入柔和泄力坐底阈值 (rad) */
 #define GIMBAL_PITCH_BIG_DEPLOY_POS_RAD   (1.33f)  /* 展开目标位置 (rad) */
 #define GIMBAL_PITCH_BIG_MAX_RAD        (1.34f)  /* 垂直竖直展开机械限位 (rad，实测 1.34) */
 #define GIMBAL_PITCH_BIG_HOLD_ENTER_RAD (1.30f)  /* 进入顶限位纯力矩保持阈值 (rad，距 1.34 留 0.04 裕量) */
@@ -261,7 +268,7 @@ extern volatile float g_gimbal_yaw_coulomb_ff_nm;         /* Yaw 滑环库仑摩
 extern volatile float g_gimbal_yaw_viscous_ff;            /* Yaw 粘滞阻尼前馈系数 Kv (N*m/(rad/s), 默认 0.0) */
 extern volatile float g_gimbal_yaw_fric_vel_th_ds;        /* Yaw 库仑摩擦 tanh 平滑过渡角速度阈值 (deg/s, 默认 8.0) */
 extern volatile uint8_t g_gimbal_yaw_settle_bleed_en;     /* Yaw 停稳进入误差带后柔和泄放残余积分防抖动 (默认 1) */
-extern volatile float g_gimbal_yaw_enc_lock_kp;           /* 折叠趴下编码器锁角 MIT Kp (默认 15.0) */
+extern volatile float g_gimbal_yaw_enc_lock_kp;           /* 折叠趴下编码器锁角 MIT Kp (默认 45.0) */
 extern volatile float g_gimbal_yaw_enc_lock_kd;           /* 折叠趴下编码器锁角 MIT Kd (默认 2.0) */
 extern Gimbal_YawLock_Debug_t g_gimbal_yaw_dbg;
 

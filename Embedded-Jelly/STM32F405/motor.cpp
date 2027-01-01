@@ -460,7 +460,7 @@ void Motor::getmax(const type_t type)
 	{
 	case M3508:
 		maxcurrent = 16384;
-		maxspeed = 3800;
+		maxspeed = 9000;
 		break;
 	case M3510:
 		maxcurrent = 13000;

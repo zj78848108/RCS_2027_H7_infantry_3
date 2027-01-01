@@ -34,6 +34,11 @@
 /* 当前实物为与 Yaw 共用 FDCAN1 的 DM4310，旧 DJI 拨盘路径禁用。 */
 #define LOADER_LEGACY_M2006_ENABLE 0
 
+/* 调参器写 request，只有任务可更新实际选轮。0xff 表示没有待处理请求。 */
+enum { WHEEL_BOTH = 0, WHEEL_LEFT = 1, WHEEL_RIGHT = 2, WHEEL_NO_REQUEST = 0xff };
+volatile uint8_t g_friction_test_wheel_request = WHEEL_NO_REQUEST;
+volatile uint8_t g_friction_test_wheel = WHEEL_BOTH;
+
 /* 摩擦轮在线调参变量与前馈（Watch / 调试器可实时修改，前馈默认 0 保持原闭环行为） */
 volatile float g_friction_target_speed_deg_s = FRICTION_FIXED_TARGET_SPEED;
 volatile float g_friction_accel_deg_s_per_ms = FRICTION_TEST_ACCEL_DEG_S_PER_MS;
@@ -43,9 +48,6 @@ volatile float g_friction_kv_ff = 0.003f; /* 粘滞/风阻前馈: C620 电流指
 volatile float g_friction_kc_ff = 0.0f; /* 库仑静摩擦前馈: C620 电流指令 */
 volatile float g_friction_ka_ff = 0.0f; /* 转动惯量加速度前馈: C620 电流指令 / (deg/s^2) */
 volatile float g_friction_ff_cmd = 0.0f;
-/* 摩擦轮单轮独立测试掩码（Watch / 调试器可实时修改）:
- * 0 = 两轮都停, 1 = 仅左轮转, 2 = 仅右轮转, 3 = 两轮同时转（默认） */
-volatile uint8_t g_friction_wheel_enable_mask = 3U;
 
 /* 拨弹轮 DM4310 单发/连发在线调参变量（一圈 12 发，单发默认步进 2*PI/12 = 0.5236 rad） */
 volatile float g_loader_single_step_rad = LOADER_SINGLE_STEP_RAD;
@@ -155,7 +157,8 @@ static void LoaderUpdateManualJog(void)
     /* 硬件使能/失能严格与三颗云台 DM4310 同源：
      * rc_estop == 1 (左 DOWN / 互锁 / IMU 异常) 一票否决强制 0xFD 脱力；
      * 遥控器离线时 (rc_estop == 0) 保留 g_gimbal_dm_bench_enable 供台架调试。 */
-    const uint8_t enable_requested = ((shoot_cmd_recv.loader_rc_estop == 0U) &&
+    const uint8_t enable_requested = ((g_friction_test_wheel == WHEEL_BOTH) &&
+                                      (shoot_cmd_recv.loader_rc_estop == 0U) &&
                                       ((g_gimbal_dm_bench_enable != 0U) ||
                                        (shoot_cmd_recv.loader_dm_active != 0U)))
                                          ? 1U
@@ -388,6 +391,18 @@ static void LoaderUpdateManualJog(void)
 }
 #endif
 
+static void FrictionDriveWheel(DJIMotorInstance *motor, bool active, float ref)
+{
+    DJIMotorSetRef(motor, active ? ref : 0.0f);
+    if (active)
+        DJIMotorEnable(motor);
+    else
+    {
+        DJIMotorStop(motor);
+        Shoot_ResetFrictionPID(motor);
+    }
+}
+
 static void FrictionUpdate(void)
 {
     static float ramp_ref_deg_s;
@@ -425,7 +440,21 @@ static void FrictionUpdate(void)
         ((uint32_t)(now_ms - shoot_cmd_recv.friction_test_tick_ms) <= FRICTION_FEEDBACK_TIMEOUT_MS);
     const bool dr16_test_requested = dr16_test_permitted &&
         (shoot_cmd_recv.friction_mode == FRICTION_DR16_TEST);
-    const bool legacy_enabled = (shoot_cmd_recv.shoot_mode == SHOOT_ON);
+    /* 运行中请求直接丢弃，不能留到下次停车自动生效。 */
+    const uint8_t request = g_friction_test_wheel_request;
+    if (request != WHEEL_NO_REQUEST)
+    {
+        if (request <= WHEEL_RIGHT && shoot_cmd_recv.shoot_mode == SHOOT_OFF &&
+            shoot_cmd_recv.friction_mode == FRICTION_OFF && wheels_slow &&
+            shoot_feedback_data.friction_stopped && ramp_ref_deg_s == 0.0f &&
+            !dr16_test_active && elapsed_ms <= FRICTION_FEEDBACK_TIMEOUT_MS)
+        {
+            g_friction_test_wheel = request;
+        }
+        g_friction_test_wheel_request = WHEEL_NO_REQUEST;
+    }
+    const uint8_t wheel = g_friction_test_wheel;
+    const bool legacy_enabled = (shoot_cmd_recv.shoot_mode == SHOOT_ON) && wheel == WHEEL_BOTH;
 
     if (dr16_test_requested)
     {
@@ -473,7 +502,7 @@ static void FrictionUpdate(void)
     }
 
     /* 双轮就绪判定（带符号方向校验 + 迟滞防抖：左正、右负） */
-    if (dr16_test_requested && feedback_fresh)
+    if (wheel == WHEEL_BOTH && dr16_test_requested && feedback_fresh && cmd_target_speed > 0.0f)
     {
         const float left_spd = friction_l->measure.speed_aps;
         const float right_spd = -friction_r->measure.speed_aps;
@@ -519,10 +548,8 @@ static void FrictionUpdate(void)
     }
 
     const bool motors_active = legacy_enabled || (dr16_test_active != 0U && !brake_hold_off);
-    const bool left_active = motors_active && ((g_friction_wheel_enable_mask & 0x01U) != 0U);
-    const bool right_active = motors_active && ((g_friction_wheel_enable_mask & 0x02U) != 0U);
     float ff_cmd = 0.0f;
-    if ((left_active || right_active) && g_friction_ff_enable != 0U)
+    if (motors_active && g_friction_ff_enable != 0U)
     {
         const uint32_t dt_ms = (elapsed_ms == 0U) ? 1U : ((elapsed_ms <= 20U) ? elapsed_ms : 20U);
         const float accel_deg_s2 = (ramp_ref_deg_s - prev_ramp_ref_deg_s) / ((float)dt_ms * 0.001f);
@@ -536,31 +563,12 @@ static void FrictionUpdate(void)
     }
     prev_ramp_ref_deg_s = ramp_ref_deg_s;
     g_friction_ff_cmd = ff_cmd;
-    s_friction_ff_l = left_active ? ff_cmd : 0.0f;
-    s_friction_ff_r = right_active ? -ff_cmd : 0.0f; /* 右轮安装反向，current_feedforward_ptr 在 motor_reverse_flag 之后叠加 */
-
-    /* DJI 驱动在速度环前对右轮取反，有效目标为左正、右负。 */
-    DJIMotorSetRef(friction_l, left_active ? ramp_ref_deg_s : 0.0f);
-    DJIMotorSetRef(friction_r, right_active ? ramp_ref_deg_s : 0.0f);
-    if (left_active)
-    {
-        DJIMotorEnable(friction_l);
-    }
-    else
-    {
-        DJIMotorStop(friction_l);
-        /* DJIMotorControl 在 MOTOR_STOP 时仍会执行 PIDCalculate，这里同步清零避免残留 Iout */
-        Shoot_ResetFrictionPID(friction_l);
-    }
-    if (right_active)
-    {
-        DJIMotorEnable(friction_r);
-    }
-    else
-    {
-        DJIMotorStop(friction_r);
-        Shoot_ResetFrictionPID(friction_r);
-    }
+    const bool left_on = motors_active && (wheel == WHEEL_BOTH || wheel == WHEEL_LEFT);
+    const bool right_on = motors_active && (wheel == WHEEL_BOTH || wheel == WHEEL_RIGHT);
+    s_friction_ff_l = left_on ? ff_cmd : 0.0f;
+    s_friction_ff_r = right_on ? -ff_cmd : 0.0f; /* 右轮安装反向，前馈在反向后叠加 */
+    FrictionDriveWheel(friction_l, left_on, ramp_ref_deg_s);
+    FrictionDriveWheel(friction_r, right_on, ramp_ref_deg_s);
 }
 
 #if LOADER_LEGACY_M2006_ENABLE
@@ -758,7 +766,7 @@ void ShootTask()
 #endif
 
 #if LOADER_LEGACY_M2006_ENABLE
-    if (shoot_cmd_recv.shoot_mode == SHOOT_OFF)
+    if (shoot_cmd_recv.shoot_mode == SHOOT_OFF || g_friction_test_wheel != WHEEL_BOTH)
     {
         DJIMotorStop(loader);
     }

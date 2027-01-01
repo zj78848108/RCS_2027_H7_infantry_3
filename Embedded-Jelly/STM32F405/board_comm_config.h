@@ -31,7 +31,7 @@
  */
 
 /* 底盘运动上限（协议本身范围更大，F405 本地再限一次）。 */
-#define BOARD_CHASSIS_MAX_LINEAR_MM_S       (2500.0f)
+#define BOARD_CHASSIS_MAX_LINEAR_MM_S       (6000.0f)
 #define BOARD_CHASSIS_MAX_ANGULAR_RAD_S     (12.0f)
 
 /* 底盘跟随云台 PID 与前馈初始参数（位置式，误差 = 云台相对底盘角，左转为正）。 */
@@ -58,3 +58,4 @@
 #define BOARD_ZERO_OUTPUT_TEST              (0)
 
 #endif /* BOARD_COMM_CONFIG_H */
+ 
